@@ -20,6 +20,9 @@ verifast use_decls_in_modules.rs
 verifast -skip_specless_fns assoc_type_projection.rs
 verifast -allow_should_fail -allow_assume -allow_dead_code pred_ctor_generic_args.rs
 verifast -allow_should_fail macro_fn_specs.rs
+verifast -allow_should_fail -allow_dead_code instance_alignment.rs
+verifast -skip_specless_fns instance_alignment_const_arg.rs
+verifast -allow_should_fail -allow_dead_code instance_alignment_wrappers.rs
 verifast -allow_should_fail self_in_ghost.rs
 verifast -expect_json_result self_in_ghost_error_loc.json self_in_ghost_error_loc.rs
 verifast -allow_should_fail -allow_dead_code pred_ctor_infer_targs.rs

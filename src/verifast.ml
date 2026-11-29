@@ -3405,6 +3405,13 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       else
         []
     in
+    (* Rustc checks the Sized bounds of a Rust function at its call sites. *)
+    if dialect = Some Rust && k = Regular then
+      tparams'_with_bounds |> List.iter (fun (x, {sized}) ->
+        if sized then
+          match List.assoc_opt (x ^ "_typeid") tparam_typeid_env with
+            Some t -> ctxt#assert_term (ctxt#mk_app rust_type_is_sized_symb [t])
+          | None -> ());
     let tparam_typeid_tenv = tparam_typeid_env |> List.map (fun (x, t) -> (x, voidPtrType)) in
     let pre_tenv = tparam_typeid_tenv @ pre_tenv in
     let env = env @ tparam_typeid_env in
