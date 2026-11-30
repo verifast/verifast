@@ -156,6 +156,9 @@ cd ..
 cd refinement_checker
   call testsuite.mysh
 cd ..
+cd atomic_frontend_regressions
+  call testsuite.mysh
+cd ..
 end_parallel
 end_sequential
 end_parallel
