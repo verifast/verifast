@@ -54,7 +54,8 @@ if [ $(uname -s) = "Linux" ]; then
   if ! rustup show home; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s - -y
   fi
-  $HOME/.cargo/bin/cargo install --locked --git https://github.com/btj/capnpc-ocaml-decoder
+  export PATH="$HOME/.cargo/bin:$PATH"
+  cargo install --locked --git https://github.com/btj/capnpc-ocaml-decoder
 
   cd /
   dl_and_unzip_llvm-clang Linux 7bc39ea82589679a10a4d03cbd7e1d032fffb644774aff60a46bdf973171ef7a
@@ -101,7 +102,8 @@ elif [ $(uname -s) = "Darwin" ]; then
   if ! rustup show home; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s - -y
   fi
-  $HOME/.cargo/bin/cargo install --locked --git https://github.com/btj/capnpc-ocaml-decoder
+  export PATH="$HOME/.cargo/bin:$PATH"
+  cargo install --locked --git https://github.com/btj/capnpc-ocaml-decoder
 
   cd /usr/local
   if [ "$(uname -p)" = arm ]; then

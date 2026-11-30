@@ -1,0 +1,16 @@
+begin_parallel
+  refinement-checker const_type_original.rs const_type_verified.rs
+  !refinement-checker const_type_original.rs const_type_bad.rs
+  refinement-checker shared_wrapper_original.rs shared_wrapper_verified.rs
+  !refinement-checker shared_wrapper_original.rs shared_wrapper_bad.rs
+  refinement-checker structured_original.rs structured_verified.rs
+  !refinement-checker structured_original.rs structured_bad_order.rs
+  !refinement-checker structured_original.rs structured_bad_volatile.rs
+  verifast -skip_specless_fns projection_sized.rs
+  !verifast -skip_specless_fns projection_sized_bad.rs
+  !verifast -skip_specless_fns projection_unsized.rs
+  verifast -skip_specless_fns ghost_type_infer.rs
+  !verifast -skip_specless_fns ghost_type_wrong.rs
+  verifast -skip_specless_fns macro_contract_positive.rs
+  !verifast -skip_specless_fns macro_contract_negative.rs
+end_parallel

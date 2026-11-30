@@ -2450,7 +2450,9 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 ctxt#assert_term (ctxt#mk_le int_zero_term base_offset);
               base, (l, is_virtual, base_offset) 
             in
-            (sn, (l, tparams, Some (base_map, fmap, is_polymorphic), padding_predsym_opt, type_info_func)), SizednessCheckingState.NotStarted (tparams, reverse_fmap)
+            (sn, (l, tparams, Some (base_map, fmap, is_polymorphic), padding_predsym_opt, type_info_func)),
+            (if List.mem RustcSized attrs then SizednessCheckingState.Done (Either.Left true)
+             else SizednessCheckingState.NotStarted (tparams, reverse_fmap))
           | Field (lf, gh, t, f, Instance, Public, final, init)::fds ->
             if List.mem_assoc f fmap then static_error lf "Duplicate field name." None;
             let t = check_pure_type ("", []) tparams gh t in

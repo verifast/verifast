@@ -279,6 +279,7 @@ struct AdtDef {
     clauses @7: List(Clause);
     implementsDrop @8: Bool;
     isReprC @11: Bool;
+    isAlwaysSized @12: Bool; # Proven by rustc under this ADT's declaration bounds.
 }
 
 enum AliasTyKind {
@@ -394,6 +395,10 @@ struct GenericParamDef {
 
 # A clause that can appear in a 'where' clause
 struct Clause {
+    struct ConstArgHasType {
+        arg @0: TyConst;
+        ty @1: Ty;
+    }
     struct Outlives {
         region1 @0: Region;
         region2 @1: Region;
@@ -422,6 +427,7 @@ struct Clause {
         outlives @0: Outlives;
         trait @2: Trait;
         projection @3: Projection;
+        constArgHasType @4: ConstArgHasType;
         ignored @1: Void; # A clause that we are ignoring for now
     }
 }

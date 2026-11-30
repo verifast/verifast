@@ -128,7 +128,7 @@ let rec bodies_are_identical def_path body0 body1 =
 
 let wrapper_fn_spans =
   verified_bodies |> List.map (fun (fn, body) ->
-    if String.ends_with ~suffix:"__VeriFast_wrapper" fn then
+    if String.ends_with ~suffix:"__VeriFast_wrapper" fn && not (List.mem_assoc fn original_bodies) then
       [decode_body_span body]
     else []) |> List.flatten
 

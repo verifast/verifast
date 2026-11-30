@@ -105,6 +105,7 @@ type literal_const_expr =
 and const_expr =
   ParamConstExpr of string
 | LiteralConstExpr of literal_const_expr
+| TreeConstExpr of ty * Vf_mir_decoder.val_tree
 and ty =
   Bool
 | Int of int_width
@@ -148,6 +149,7 @@ let string_of_literal_const_expr = function
 let string_of_const_expr = function
   ParamConstExpr param -> Printf.sprintf "ParamConstExpr %s" param
 | LiteralConstExpr literal -> string_of_literal_const_expr literal
+| TreeConstExpr _ -> "TreeConstExpr"
 
 let rec string_of_ty = function
   Bool -> "Bool"
@@ -297,7 +299,7 @@ and decode_const_expr genv const_cpn =
     let valtree = value_cpn.val_tree in
     match valtree with
       Leaf scalar_int_cpn -> LiteralConstExpr (decode_scalar_int ty scalar_int_cpn)
-    | Branch _ -> failwith "Branch not supported"
+    | Branch _ -> TreeConstExpr (ty, valtree)
 
 type call_path = basic_block_path option
 and basic_block_path = {bb_caller: basic_block_path option; bb_index: int}
@@ -2236,7 +2238,12 @@ let decode_hir_generic_param (hir_generic_param: hir_generics_generic_param) =
 
 let check_clause_refines_clause genv0 clause0 genv1 clause1 =
   match clause0, clause1 with
-    Outlives outlives_clause0, Outlives outlives_clause1 ->
+    ConstArgHasType clause0, ConstArgHasType clause1 ->
+      if decode_const_expr genv0 clause0.arg <> decode_const_expr genv1 clause1.arg then
+        failwith "The const-argument type clauses have different arguments";
+      if decode_ty genv0 clause0.ty <> decode_ty genv1 clause1.ty then
+        failwith "The const-argument type clauses have different types"
+  | Outlives outlives_clause0, Outlives outlives_clause1 ->
       let region1_0 = outlives_clause0.region1 in
       let region1_1 = outlives_clause1.region1 in
       if region1_0 <> region1_1 then failwith "The two outlives clauses have different regions on the left-hand side";
@@ -2335,6 +2342,10 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
   let projection_clauses1, clauses1 = List.partition (function Projection _ -> true | _ -> false) clauses1 in
   if List.length projection_clauses0 <> List.length projection_clauses1 then failwith "The two functions have a different number of projection clauses";
   List.iter2 (fun clause0 clause1 -> check_clause_refines_clause root_genv0 clause0 root_genv1 clause1) projection_clauses0 projection_clauses1;
+  let const_clauses0, clauses0 = List.partition (function ConstArgHasType _ -> true | _ -> false) clauses0 in
+  let const_clauses1, clauses1 = List.partition (function ConstArgHasType _ -> true | _ -> false) clauses1 in
+  if List.length const_clauses0 <> List.length const_clauses1 then failwith "The two functions have different numbers of const-argument type clauses";
+  List.iter2 (fun clause0 clause1 -> check_clause_refines_clause root_genv0 clause0 root_genv1 clause1) const_clauses0 const_clauses1;
   if clauses0 <> [] || clauses1 <> [] then failwith "Clause kind not supported";
   let inputs0 = body0.inputs in
   let inputs1 = body1.inputs in
