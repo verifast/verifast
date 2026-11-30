@@ -930,6 +930,10 @@ use rustc_span::RemapPathScopeComponents;
             // Encode traits (consumes annotations)
             self.encode_traits(&mut req_adt_defs, vf_mir_cpn.reborrow());
 
+            // A macro definition's annotations apply to every expansion of its
+            // function body. Keep a copy before the per-body encoder consumes
+            // them; otherwise only the first expansion receives its contract.
+            let mut macro_body_annots = std::collections::HashMap::new();
             vf_mir_cpn.fill_bodies(&self.bodies, |mut body_cpn, (body, span)| {
                 Self::encode_span_data(
                     self.tcx,
@@ -937,17 +941,19 @@ use rustc_span::RemapPathScopeComponents;
                     body_cpn.reborrow().init_fn_sig_span(),
                 );
                 let body_span = body.span.data();
-                let mut annots = self
-                    .annots
-                    .extract_if(|annot| {
-                        body_span.contains(
-                            annot
-                                .span()
-                                .expect("Dummy annot found during serialization")
-                                .data(),
-                        )
-                    })
-                    .collect::<LinkedList<_>>();
+                let mut extract_annots = || self.annots.extract_if(|annot| {
+                    body_span.contains(
+                        annot.span().expect("Dummy annot found during serialization").data(),
+                    )
+                }).collect::<LinkedList<_>>();
+                let mut annots = if body.span.from_expansion() {
+                    macro_body_annots
+                        .entry((body_span.lo, body_span.hi))
+                        .or_insert_with(extract_annots)
+                        .clone()
+                } else {
+                    extract_annots()
+                };
                 let mut_annots = annots.extract_if(|annot| {
                     annot.kind == GhostRangeKind::Mut
                 }).map(|annot| {
@@ -1047,6 +1053,10 @@ use rustc_span::RemapPathScopeComponents;
             mut adt_def_cpn: adt_def_cpn::Builder<'_>,
         ) {
             debug!("Encoding ADT definition {:?}", adt_def);
+            let adt_ty = ty::Ty::new_adt(tcx, *adt_def, ty::GenericArgs::identity_for_item(tcx, adt_def.did()));
+            adt_def_cpn.set_is_always_sized(
+                adt_ty.is_sized(tcx, ty::TypingEnv::non_body_analysis(tcx, adt_def.did()))
+            );
             let id_cpn = adt_def_cpn.reborrow().init_id();
             Self::encode_adt_def_id(enc_ctx, adt_def.did(), id_cpn);
             let mut variant_index = 0;
@@ -1169,6 +1179,12 @@ use rustc_span::RemapPathScopeComponents;
             mut clause_cpn: clause_cpn::Builder<'_>,
         ) {
             match clause.0.kind().skip_binder() {
+                ty::ClauseKind::ConstArgHasType(arg, ty)
+                    if clause.0.kind().bound_vars().is_empty() => {
+                    let mut cpn = clause_cpn.init_const_arg_has_type();
+                    Self::encode_typesystem_constant(enc_ctx.tcx, enc_ctx, &arg, cpn.reborrow().init_arg());
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, ty, cpn.init_ty());
+                }
                 ty::ClauseKind::RegionOutlives(outlives_clause) => {
                     let mut outlives_cpn = clause_cpn.init_outlives();
                     Self::encode_region(enc_ctx.tcx, outlives_clause.0, outlives_cpn.reborrow().init_region1());
