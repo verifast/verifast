@@ -1120,6 +1120,7 @@ and
   struct_attr =
   | Packed
   | ReprC
+  | RustcSized (* Internal Rust frontend fact, never parsed from proof annotations. *)
 and constant_value = (* ?constant_value *)
   IntConst of big_int
 | BoolConst of bool
