@@ -1191,8 +1191,14 @@ let rec parse_use_tree prefix = function%parser
      | [ ] -> [Import (l, Ghost, String.concat "::" (List.rev prefix), Some x)]]
   ] -> imports
 
+let parse_ghost_generic_arg = function%parser
+  [ (l, Kwd "_") ] -> InferredTypeExpr l
+| [ parse_type as t ] -> t
+
 let parse_ghost_generic_arg_list = function%parser
-  [ (_, Kwd "/*@"); (_, Kwd "::"); parse_type_args as targs; (_, Kwd "@*/") ] -> targs
+  [ (_, Kwd "/*@"); (_, Kwd "::"); (_, Kwd "<");
+    [%let targs = rep_comma parse_ghost_generic_arg];
+    parse_right_angle_bracket as dummy; (_, Kwd "@*/") ] -> targs
 
 let parse_use_decl = function%parser
   [ (l, Kwd "use"); [%let imports = parse_use_tree []]; (_, Kwd ";") ] -> imports

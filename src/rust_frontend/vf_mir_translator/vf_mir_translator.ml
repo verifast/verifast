@@ -2364,7 +2364,14 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           | Nothing -> Ok targs
           | Something ptr_cpn ->
               let ghost_generic_arg_list_cpn = VfMirRd.of_pointer ptr_cpn in
-              translate_ghost_generic_arg_list ghost_generic_arg_list_cpn
+              let* ghost_targs = translate_ghost_generic_arg_list ghost_generic_arg_list_cpn in
+              if List.length ghost_targs <> List.length targs then
+                Ast.static_error call_loc "Incorrect number of ghost type arguments." None;
+              Ok (List.map2
+                (fun ghost_arg compiler_arg -> match ghost_arg with
+                  | Ast.InferredTypeExpr _ -> compiler_arg
+                  | _ -> ghost_arg)
+                ghost_targs targs)
         in
         let args = List.map (fun expr -> Ast.LitPat expr) args in
         let call_expr =
@@ -6278,7 +6285,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       (*instance_pred_decl list*) [],
                       (*is polymorphic*) false ),
                   (*struct_attr list*)
-                  if is_repr_c_get adt_def_cpn then [ ReprC ] else [] )
+                  (if is_repr_c_get adt_def_cpn then [ Ast.ReprC ] else []) @
+                  (if is_always_sized_get adt_def_cpn then [ Ast.RustcSized ] else []) )
             in
             let struct_typedef_aux =
               Ast.TypedefDecl
