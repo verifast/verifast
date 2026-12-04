@@ -28,6 +28,14 @@ jobs:
           fi
           ./build.sh
 
+      - name: Check read-only atomic load limits on other Rust targets
+        run: |
+          . ./config.sh
+          rustup target add i686-unknown-linux-gnu riscv64gc-unknown-linux-gnu aarch64-apple-darwin arm64ec-pc-windows-msvc
+          export PATH="$PWD/bin:/tmp/$VFDEPS_NAME/bin:$PATH"
+          export LD_LIBRARY_PATH="$PWD/bin:$LD_LIBRARY_PATH"
+          python3 tests/rust/purely_unsafe/check_atomic_relaxed_targets.py
+
       - name: Rename artifact
         id: rename_artifact
         run: |
