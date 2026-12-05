@@ -2977,12 +2977,29 @@ use rustc_span::RemapPathScopeComponents;
                      */
                     PlaceKind::Other
                 }
-                mir::ProjectionElem::Index(_) => {
-                    place_elm_cpn.set_index(());
+                mir::ProjectionElem::Index(local) => {
+                    let elem_ty = ty.builtin_index().expect("Index projection on a type that is neither a slice nor an array");
+                    let mut index_data_cpn = place_elm_cpn.init_index();
+                    Self::encode_local_decl_id(*local, index_data_cpn.reborrow().init_local());
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, elem_ty, index_data_cpn.init_elem_ty());
                     PlaceKind::Other
                 }
-                mir::ProjectionElem::ConstantIndex{ .. } => {
-                    place_elm_cpn.set_constant_index(());
+                mir::ProjectionElem::ConstantIndex { offset, min_length, from_end } => {
+                    let elem_ty = ty.builtin_index().expect("ConstantIndex projection on a type that is neither a slice nor an array");
+                    let (offset, from_end) = match ty.kind() {
+                        // For an array, `from_end` is resolved here: index `N - offset` from the start.
+                        ty::TyKind::Array(_, len) if *from_end => {
+                            use rustc_middle::ty::consts::ConstExt;
+                            let n = len.try_to_target_usize(enc_ctx.tcx).expect("ConstantIndex from_end on an array of unknown length");
+                            (n - *offset, false)
+                        }
+                        _ => (*offset, *from_end),
+                    };
+                    let mut data_cpn = place_elm_cpn.init_constant_index();
+                    data_cpn.set_offset(offset);
+                    data_cpn.set_min_length(*min_length);
+                    data_cpn.set_from_end(from_end);
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, elem_ty, data_cpn.init_elem_ty());
                     PlaceKind::Other
                 }
                 mir::ProjectionElem::Subslice{ .. } => {
