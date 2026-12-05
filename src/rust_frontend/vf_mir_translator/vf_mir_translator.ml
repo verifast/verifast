@@ -2041,10 +2041,30 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       | Field of string option * int
       | Downcast of int
       | BoxAsNonNull
+      | Index of string (* the index local *) * Ast.type_expr (* element type *)
+      | ConstantIndex of int (* offset *) * bool (* from_end *) * Ast.type_expr (* element type *)
 
-    let decode_place_element (place_elm : PlaceElementRd.t) : place_element =
+    let decode_place_element (loc : Ast.loc) (place_elm : PlaceElementRd.t) : place_element =
       let open PlaceElementRd in
+      let translate_elem_ty ty_cpn =
+        match translate_ty ty_cpn loc with
+        | Ok ty_info -> ty_info.vf_ty
+        | Error _ -> Ast.static_error loc "Could not translate the element type of an index projection" None
+      in
       match get place_elm with
+      | Index index_data_cpn ->
+        let open IndexData in
+        Rocq_writer.rocq_print_ident TranslatorArgs.rocq_writer "Index";
+        Index (translate_local_decl_id (local_get index_data_cpn), translate_elem_ty (elem_ty_get index_data_cpn))
+      | ConstantIndex data_cpn ->
+        let open ConstantIndexData in
+        Rocq_writer.rocq_print_ident TranslatorArgs.rocq_writer "ConstantIndex";
+        let offset =
+          match Stdint.Uint64.to_int (offset_get data_cpn) with
+          | n when n >= 0 -> n
+          | _ -> Ast.static_error loc "ConstantIndex offset out of range" None
+        in
+        ConstantIndex (offset, from_end_get data_cpn, translate_elem_ty (elem_ty_get data_cpn))
       | Deref ->
         Rocq_writer.rocq_print_ident TranslatorArgs.rocq_writer "Deref";
         Deref
@@ -2091,6 +2111,31 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             let name = match name with Some name -> name | None -> string_of_int field_idx in
             let e1, e1_is_mutable = iter elems in
             (Ast.Select (loc, e1, name), e1_is_mutable)
+        | (Index _ | ConstantIndex _ as elem) :: elems ->
+            (* `P[i]` with P of type `[T]` or `[T; N]` is translated to `(&P as *T)[i]`.
+               The bounds check that rustc emits before the projection (an `Assert` terminator,
+               `i < len(P)`) is translated separately; independently of it, the dereference
+               requires a points-to chunk for element i, which a chunk for `P` provides only if
+               `i` is in bounds. *)
+            let e1, _ = iter elems in
+            let elem_ty, index_expr =
+              match elem with
+              | Index (local, elem_ty) -> (elem_ty, Ast.Var (loc, local))
+              | ConstantIndex (offset, from_end, elem_ty) ->
+                let offset_expr = Ast.IntLit (loc, Big_int.big_int_of_int offset, true, false, NoLSuffix) in
+                if from_end then
+                  ( elem_ty,
+                    Ast.Operation
+                      ( loc,
+                        Sub,
+                        [ Ast.CallExpr (loc, "ptr_len", [], [], [ LitPat (Ast.AddressOf (loc, e1)) ], Static);
+                          offset_expr ] ) )
+                else (elem_ty, offset_expr)
+            in
+            let elem_ptr = Ast.CastExpr (loc, PtrTypeExpr (loc, elem_ty), Ast.AddressOf (loc, e1)) in
+            (* `ReadArray` (rather than `Deref (elem_ptr + i)`) so that VeriFast can take the
+               element from an `array` chunk (and update it on a write), as for C arrays. *)
+            (Ast.ReadArray (loc, elem_ptr, index_expr), true)
         | Downcast _ :: _ -> failwith "Not yet supported: Downcast _::_"
         | BoxAsNonNull :: _ -> Ast.EmpAsn loc, false (* Dummy result; never used *)
       in
@@ -2112,7 +2157,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           Rocq_writer.rocq_print_small_list TranslatorArgs.rocq_writer @@ fun () ->
             projection_cpn |> List.map @@ fun pe_cpn ->
               Rocq_writer.rocq_print_small_list_element TranslatorArgs.rocq_writer @@ fun () ->
-                decode_place_element pe_cpn
+                decode_place_element loc pe_cpn
       in
       Ok
         (translate_projection loc (List.rev place_elems)
@@ -3040,6 +3085,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       match get un_op_cpn with
       | Not -> Ok Ast.Not
       | Neg -> Ok Ast.Sub
+      | PtrMetadata -> Error (`TrUnOp "PtrMetadata is translated by translate_rvalue")
       | Undefined _ -> Error (`TrUnOp "Unknown unary operator")
 
     let translate_binary_operation (bin_op_data_cpn : BinaryOpDataRd.t)
@@ -3380,7 +3426,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           | `TrOperandCopy expr
           | `TrOperandMove (expr, _ (*place_is_mutable*))
           | `TrTypedConstantScalar expr ->
-              Ok (`TrRvalueExpr (Ast.CastExpr (loc, ty, expr)))
+              let cast_expr = Ast.CastExpr (loc, ty, expr) in
+              (* Rust's `as` between integer types never fails: it wraps (truncates, sign- or
+                 zero-extends, reinterprets), so it is marked truncating rather than checked.
+                 The type checker drops the mark when the source is not an integer (e.g. bool)
+                 or the cast is a definite upcast. *)
+              let cast_expr =
+                match cast_data.kind with
+                | IntToInt -> Ast.TruncatingExpr (loc, cast_expr)
+                | _ -> cast_expr
+              in
+              Ok (`TrRvalueExpr cast_expr)
           | `TrTypedConstantRvalueBinderBuilder rvalue_binder_builder ->
               failwith "Todo: Rvalue::Cast"
               (*Todo @Nima: We need a better design (refactor) for passing different results of operand translation*)
@@ -3394,6 +3450,21 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let* operandl = tr_operand operandl in
           let* operandr = tr_operand operandr in
           Ok (`TrRvalueBinaryOp (operator, operandl, operandr))
+      | UnaryOp un_op_data_cpn
+        when (match UnOpRd.get (UnaryOpDataRd.operator_get un_op_data_cpn) with
+              | PtrMetadata -> true
+              | _ -> false) ->
+          (* `PtrMetadata(p)`: the length of a slice or str pointer/reference, as `p.len()`.
+             For other unsized pointees (e.g. trait objects) the result type of ptr_len (usize)
+             does not match the destination's type, so the program is rejected by the type checker. *)
+          let operand_cpn = UnaryOpDataRd.operand_get un_op_data_cpn in
+          let* operand = translate_operand operand_cpn loc in
+          let* operand = tr_operand operand in
+          begin match operand with
+          | `TrRvalueExpr e ->
+            Ok (`TrRvalueExpr (Ast.CallExpr (loc, "ptr_len", [], [], [ LitPat e ], Static)))
+          | _ -> Ast.static_error loc "PtrMetadata: unsupported operand" None
+          end
       | UnaryOp un_op_data_cpn ->
           let* operator, operand =
             translate_unary_operation un_op_data_cpn loc

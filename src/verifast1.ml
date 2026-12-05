@@ -4700,6 +4700,17 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           (PredNameExpr (l, g), PredType (tparams, ts, inputParamCount, inductiveness), None)
         | None -> static_error l "No such predicate." None
       end
+    | TruncatingExpr (l, (CastExpr (_, _, e0) as e)) when is_rust ->
+      (* Emitted by the Rust frontend for `e0 as T` (CastKind::IntToInt), which wraps instead of failing.
+         Keep the truncation only if both types are integers and the cast is not a definite upcast;
+         otherwise (e.g. `bool as u8`, `u8 as u32`) the plain cast is value-preserving. *)
+      let (_, t0, _) = check e0 in
+      let (w, t, _) = check e in
+      begin match unfold_inferred_type t0, unfold_inferred_type t with
+        (Int (_, _) as t0), (Int (_, _) as t) when not (definitely_is_upcast (int_rank_and_signedness t0) (int_rank_and_signedness t)) ->
+        (TruncatingExpr (l, w), t, None)
+      | _ -> (w, t, None)
+      end
     | TruncatingExpr (l, e) ->
       let (w, t, _) = check e in
       begin match t with
@@ -8524,6 +8535,20 @@ let check_if_list_is_defined () =
       in
       let (_, csym, _, _, _) = List.assoc sn struct_accessor_map in
       cont state (ctxt#mk_app csym vs_boxed)
+    | TruncatingExpr (l, CastExpr (lc, ManifestTypeExpr (_, (Int (_, _) as tp)), e)) when is_rust ->
+      (* Rust `as` between integer types: the value of the target type congruent to the operand modulo
+         M = 2^width(target). Stated exactly for operands within one wrap of the target range
+         (min - M <= v <= max + M), which covers every same-width or widening cast and every in-range
+         value; beyond that, the uninterpreted truncate_signed/truncate_unsigned term is used. *)
+      ev state e $. fun state v ->
+      let min, max = limits_of_type tp in
+      let m = ctxt#mk_add (ctxt#mk_sub max min) (ctxt#mk_intlit 1) in
+      let in_range lo x hi = ctxt#mk_and (ctxt#mk_le lo x) (ctxt#mk_le x hi) in
+      cont state
+        (ctxt#mk_ifthenelse (in_range min v max) v
+          (ctxt#mk_ifthenelse (in_range (ctxt#mk_add max (ctxt#mk_intlit 1)) v (ctxt#mk_add max m)) (ctxt#mk_sub v m)
+            (ctxt#mk_ifthenelse (in_range (ctxt#mk_sub min m) v (ctxt#mk_sub min (ctxt#mk_intlit 1))) (ctxt#mk_add v m)
+              (mk_truncate_term tp v))))
     | TruncatingExpr (l, CastExpr (lc, ManifestTypeExpr (_, t), e)) ->
       begin
         match (e, t) with

@@ -1601,6 +1601,8 @@ type command =
 | Field of int (* Pop a value from the top of the operand stack, which is an aggregate value, and push the specified field of the aggregate value *)
 | BoxAsPtr (* Pop a value from the top of the operand stack, which is a Box, and push a pointer to the contents of the Box *)
 | Downcast of int (* Pop a value from the top of the operand stack, which is an enum value, and push the specified variant of the enum value *)
+| Index of local_decl_id (* Pop a value from the top of the operand stack, which is an array or slice, and push the element at the index held by the specified local *)
+| ConstantIndex of place_elem_constant_index_data (* Pop an array or slice value and push the element at the specified constant position *)
 | Constant of const_operand (* Push a constant operand onto the operand stack *)
 | Repeat of ty_const
 | Ref of rvalue_ref_data
@@ -1623,12 +1625,15 @@ let string_of_command c =
   | Field i -> Printf.sprintf "Field %d" i
   | BoxAsPtr -> "BoxAsPtr"
   | Downcast i -> Printf.sprintf "Downcast %d" i
+  | Index {name} -> Printf.sprintf "Index %s" name
+  | ConstantIndex {offset; from_end} -> Printf.sprintf "ConstantIndex %s%s" (if from_end then "-" else "") (Stdint.Uint64.to_string offset)
   | Constant {const} -> Printf.sprintf "Constant %s" (string_of_mir_const const)
   | Repeat count -> Printf.sprintf "Repeat <TyConst>"
   | Ref data -> string_of_rvalue_ref_data data
   | RawPtr {place} -> Printf.sprintf "RawPtr %s" (string_of_place place)
   | Cast ty -> Printf.sprintf "Cast %s" (string_of_ty ty)
   | BinaryOp operator -> Printf.sprintf "BinaryOp %s" (string_of_bin_op operator)
+  | UnaryOp _ -> "UnaryOp" (* was missing: printing an error message mentioning a UnaryOp crashed *)
   | RuntimeChecks checks -> Printf.sprintf "RuntimeChecks"
   | Aggregate (aggregate_kind, n) -> Printf.sprintf "Aggregate %s %d" (string_of_aggregate_kind aggregate_kind) n
   | Discriminant -> "Discriminant"
@@ -1641,6 +1646,11 @@ let commands_for_loading_place {local; projection}: command list =
       (Deref: place_elem) -> (Deref: command)
     | Field {index} -> Field (Stdint.Uint32.to_int index)
     | Downcast index -> Downcast (Stdint.Uint32.to_int index)
+    | Index ({local}: place_elem_index_data) -> Index local
+    | ConstantIndex data -> ConstantIndex data
+    | BoxAsNonNull _ -> failwith "TODO: BoxAsNonNull in a loaded place"
+    | Subslice -> failwith "TODO: PlaceElement::Subslice"
+    | OpaqueCast -> failwith "TODO: PlaceElement::OpaqueCast"
   in
   LoadLocal local::proj_cmds
 
@@ -1953,16 +1963,19 @@ let rec values_equal (env0: env) (env1: env) (v0: term) (v1: term): bool =
       end
   | _, _ -> v0 = v1
 
-let check_place_element_refines_place_element (elem0: place_elem) (elem1: place_elem) =
+let check_place_element_refines_place_element index_locals_equal (elem0: place_elem) (elem1: place_elem) =
   match elem0, elem1 with
+  | Index ({local=local0}: place_elem_index_data), Index ({local=local1}: place_elem_index_data) ->
+    if not (index_locals_equal local0 local1) then failwith "Index: the index values are not equal"
+  | ConstantIndex c0, ConstantIndex c1 ->
+    if c0.offset <> c1.offset || c0.min_length <> c1.min_length || c0.from_end <> c1.from_end then
+      failwith "ConstantIndex: the constant indices do not match"
   | Deref, Deref -> ()
   | Field field0, Field field1 ->
       let fieldIndex0 = field0.index in
       let fieldIndex1 = field1.index in
       if fieldIndex0 <> fieldIndex1 then failwith "Field indices do not match"
   | BoxAsNonNull _, BoxAsNonNull _ -> ()
-  | Index, Index -> failwith "PlaceElement::Index not supported"
-  | ConstantIndex, ConstantIndex -> failwith "PlaceElement::ConstantIndex not supported"
   | Subslice, Subslice -> failwith "PlaceElement::Subslice not supported"
   | Downcast variant_idx0, Downcast variant_idx1 ->
     if variant_idx0 <> variant_idx1 then failwith "Variant indices do not match"
@@ -1990,7 +2003,12 @@ let check_place_refines_place (env0: env) caller0 place0 (env1: env) caller1 pla
   let placeProjection1 = place1.projection in
   if List.length placeProjection0 <> List.length placeProjection1 then
     failwith "The two place expressions have a different number of projection elements";
-  List.iter2 check_place_element_refines_place_element placeProjection0 placeProjection1;
+  let index_locals_equal (local0: local_decl_id) (local1: local_decl_id) =
+    match List.assoc_opt {lv_caller=caller0; lv_name=local0.name} env0, List.assoc_opt {lv_caller=caller1; lv_name=local1.name} env1 with
+      Some (Value v0), Some (Value v1) -> values_equal env0 env1 v0 v1
+    | _ -> false
+  in
+  List.iter2 (check_place_element_refines_place_element index_locals_equal) placeProjection0 placeProjection1;
   match placeLocalState0, placeLocalState1 with
     Some (Address a1), Some (Address a2) ->
       if not (values_equal env0 env1 a1 a2) then failwith "The addresses of the two places are not equal";
@@ -2638,6 +2656,23 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Downcast i0, Downcast i1 ->
+            let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let v = fresh_symbol () in
+            cont env0 (v::opnds0) env1 (v::opnds1)
+        | Index {name=local0}, Index {name=local1} ->
+            (* Equal aggregates (checked by consume_operand) at equal indices hold equal elements. *)
+            let localState0 = List.assoc_opt {lv_caller=caller0; lv_name=local0} env0 in
+            let localState1 = List.assoc_opt {lv_caller=caller1; lv_name=local1} env1 in
+            begin match localState0, localState1 with
+              Some (Value i0), Some (Value i1) when values_equal env0 env1 i0 i1 -> ()
+            | _ -> error "Index: The index values are not equal"
+            end;
+            let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let v = fresh_symbol () in
+            cont env0 (v::opnds0) env1 (v::opnds1)
+        | ConstantIndex c0, ConstantIndex c1 ->
+            if c0.offset <> c1.offset || c0.min_length <> c1.min_length || c0.from_end <> c1.from_end then
+              error "ConstantIndex: The constant indices do not match";
             let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
