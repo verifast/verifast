@@ -44,4 +44,18 @@ begin_parallel
   refinement-checker result-map_orig.rs result-map_verified.rs
   refinement-checker result-map_err_orig.rs result-map_err_verified.rs
   refinement-checker override-local-mut_orig.rs override-local-mut_verified.rs
+  refinement-checker types_orig.rs types_verified.rs
+  !refinement-checker type-closure_orig.rs type-closure_verified_bad.rs
+  !refinement-checker type-dyn_orig.rs type-dyn_verified_bad.rs
+  !refinement-checker type-layout_orig.rs type-layout_verified_bad.rs
+  !refinement-checker type-transmute_orig.rs type-transmute_verified_bad.rs
+  !refinement-checker type-output_orig.rs type-output_verified_bad.rs
+  !refinement-checker type-cast-kind_orig.rs type-cast-kind_verified_bad.rs
+  !refinement-checker type-raw-mut_orig.rs type-raw-mut_verified_bad.rs
+  !refinement-checker type-fn-ptr_orig.rs type-fn-ptr_verified_bad.rs
+  !refinement-checker type-drop_orig.rs type-drop_verified_bad.rs
+  !refinement-checker type-const-ref_orig.rs type-const-ref_verified_bad.rs
+  !refinement-checker type-enum-args_orig.rs type-enum-args_verified_bad.rs
+  !refinement-checker type-nested_orig.rs type-nested_verified_bad.rs
+  !refinement-checker type-nested-impl_orig.rs type-nested-impl_verified_bad.rs
 end_parallel
