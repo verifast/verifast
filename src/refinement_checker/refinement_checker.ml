@@ -124,6 +124,7 @@ and ty =
 | Array of ty * const_expr
 | Slice of ty
 | Dyn of string (* trait def id *) (* `dyn T` *)
+| AliasProjection of string * gen_arg list (* `<T as Trait<A>>::Assoc<B>`: the associated type's def id, and T, A, B *)
 and gen_arg =
   Lifetime of region
 | Type of ty
@@ -169,6 +170,7 @@ let rec string_of_ty = function
 | Array (ty, size) -> Printf.sprintf "Array %s %s" (string_of_ty ty) (string_of_const_expr size)
 | Slice ty -> Printf.sprintf "Slice %s" (string_of_ty ty)
 | Dyn trait_def_id -> Printf.sprintf "Dyn %s" trait_def_id
+| AliasProjection (id, args) -> Printf.sprintf "AliasProjection %s %s" id (String.concat "; " (List.map string_of_gen_arg args))
 and string_of_gen_arg = function
   Lifetime region -> Printf.sprintf "Lifetime %s" (string_of_region region)
 | Type ty -> Printf.sprintf "Type %s" (string_of_ty ty)
@@ -271,7 +273,11 @@ let rec decode_ty (genv: generic_env) (ty_cpn: Vf_mir_decoder.ty) =
   | CoroutineWitness -> failwith "TODO: CoroutineWitness"
   | Never -> Never
   | Tuple tys -> Tuple (List.map (decode_ty genv) tys)
-  | Alias _ -> failwith "TODO: Alias"
+  | Alias {kind=Projection; def_id; args} ->
+    (* rustc normalizes the projections it can, so this one depends on a type parameter. Projections are compared
+       structurally: the same associated type of the same trait reference is the same type. *)
+    AliasProjection (def_id, List.map (decode_gen_arg genv) args)
+  | Alias _ -> failwith "TODO: Alias (other than a projection)"
   | Param param -> (try List.assoc param genv.types with Not_found -> failwith ("No such type parameter: " ^ param))
   | Bound -> failwith "TODO: Bound"
   | Placeholder -> failwith "TODO: Placeholder"
