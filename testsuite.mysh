@@ -484,6 +484,7 @@ cd tests
   [ "$(verifast issue731.c)" = $'issue731.c(1,1-2,1): error: Parse error: Unterminated comment.\n1 | /*\n  | ^^\n2 | \n  | ^' ]
   verifast_both -c chars__of_struct.c
   verifast -c -allow_should_fail issue681.c
+  verifast -c -allow_should_fail -allow_dead_code leaked_fraction_merge.c
   verifast -c -allow_should_fail const_vars.c
   cd fixpoint_param_requires_clauses
     verifast -c positive_test.c
