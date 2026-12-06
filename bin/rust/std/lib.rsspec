@@ -301,14 +301,20 @@ mod intrinsics {
     //@ ens result == false; // TODO: Also check the case where `ub_checks()` returns `true`. https://github.com/verifast/verifast/issues/931
     //@ on_unwind_ens false;
 
+    // TRUSTED. Also the spec of `<*const T>::offset_from` and `<*mut T>::offset_from` (the MIR translator maps them to this name). std docs:
+    // the distance "in units of T: the distance in bytes divided by `size_of::<T>()`". Safety: both pointers are derived from a pointer to
+    // the same allocation and in bounds of it, and the distance in bytes is an exact multiple of the size of T (and fits in isize).
+    // `offset_from` panics if T is zero-sized.
     unsafe fn ptr_offset_from<T>(ptr: *const T, base: *const T) -> isize;
     /*@
     req
+        0 < std::mem::size_of::<T>() &*&
         (ptr as pointer).provenance == (base as pointer).provenance &*&
+        pointer_within_limits(ptr) == true &*& pointer_within_limits(base) == true &*&
         (ptr as usize - base as usize) % std::mem::size_of::<T>() == 0 &*&
         isize::MIN <= ptr as usize - base as usize &*& ptr as usize - base as usize <= isize::MAX;
     @*/
-    //@ ens result == ptr as usize - base as usize;
+    //@ ens result == (ptr as usize - base as usize) / std::mem::size_of::<T>();
     //@ on_unwind_ens false;
     
     // atomic_points_to(p, v) is like points_to(p, v) but additionally, it guarantees that place *p is not accessed
