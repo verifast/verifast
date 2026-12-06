@@ -1189,9 +1189,11 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       Error
         (Printf.sprintf "Expressing the full borrow content of %s values is not yet supported" ref_ty_name)
     in
+    (* As for `&[T]` (see `slice_ref_ty_info`): a place holding a `&str`/`&mut str` holds a fat pointer
+       (address + length), and its points-to is the plain `*l |-> v`; it says nothing about the bytes. *)
     let points_to tid l vid_op =
-      Error
-        (Printf.sprintf "Expressing a points-to assertion for a %s object is not yet supported" ref_ty_name)
+      let* pat = RustBelt.Aux.vid_op_to_var_pat vid_op loc in
+      Ok (PointsTo (loc, l, RegularPointsTo, pat))
     in
     {
       Mir.vf_ty;
