@@ -38,6 +38,7 @@ let rec parse_fix_req_expr_rest e = function%parser
 and parse_fix_req_expr = function%parser
   [ parse_fix_req_rel_expr as e; [%let e = parse_fix_req_expr_rest e] ] -> e
 
+let make_type_parsers ptr_quals =
 let rec parse_type = function%parser
   [ (l, Ident "i8") ] -> ManifestTypeExpr (l, Int (Signed, FixedWidthRank 0))
 | [ (l, Ident "i16") ] -> ManifestTypeExpr (l, Int (Signed, FixedWidthRank 1))
@@ -91,12 +92,17 @@ let rec parse_type = function%parser
     (_, Kwd ")")
   ] -> PredTypeExpr (l, List.map snd ts, inputParamCount)
 | [ (l, Kwd "*");
-    [%let mutability = opt (function%parser [ (_, Kwd "const") ] -> () | [ (_, Kwd "mut") ] -> ()) ];
+    [%let mutability = opt (function%parser [ (_, Kwd "const") ] -> "const" | [ (_, Kwd "mut") ] -> "mut") ];
     [%let t = function%parser
        [ (lv, Kwd "_") ] -> PtrTypeExpr (l, ManifestTypeExpr (lv, Void))
      | [ parse_type as t ] -> PtrTypeExpr (l, t)
     ]
-  ] -> t
+  ] ->
+  begin match ptr_quals, mutability with
+    Some tbl, Some q -> Hashtbl.replace tbl l q
+  | _ -> ()
+  end;
+  t
 | [ (l, Kwd "&");
     [%let lft = function%parser
        [ (_, PrimePrefixedIdent "static") ] -> ManifestTypeExpr (l, StaticLifetime)
@@ -155,6 +161,10 @@ and parse_type_with_opt_name = function%parser
   ] -> (x, t)
 and parse_type_args = function%parser
   [ (_, Kwd "<"); [%let targs = rep_comma parse_type]; parse_right_angle_bracket as dummy ] -> targs
+in
+(parse_type, parse_type_with_opt_name, parse_type_args)
+
+let parse_type, parse_type_with_opt_name, parse_type_args = make_type_parsers None
 
 let mk_outcome_post l post unwind_post =
   "outcome",
@@ -986,10 +996,15 @@ let parse_enum_ctor enum_name = function%parser
     ]
   ] -> Ast.Ctor (lc, enum_name ^ "::" ^ c, params)
 
-let rec string_of_type_expr = function
+let rec string_of_type_expr ?ptr_quals = function
   IdentTypeExpr (_, None, x) -> x
-| ConstructedTypeExpr (_, x, targs) -> Printf.sprintf "%s<%s>" x (String.concat ", " (List.map string_of_type_expr targs))
+| ConstructedTypeExpr (_, x, targs) -> Printf.sprintf "%s<%s>" x (String.concat ", " (List.map (string_of_type_expr ?ptr_quals) targs))
 | ManifestTypeExpr (_, tp) -> Verifast0.rust_string_of_type tp
+| PtrTypeExpr (l, elem) ->
+  begin match Option.bind ptr_quals (fun tbl -> Hashtbl.find_opt tbl l) with
+    Some q -> Printf.sprintf "*%s %s" q (string_of_type_expr ?ptr_quals elem)
+  | None -> static_error l "Explicit raw pointer qualifier ('const' or 'mut') is required here" None
+  end
 | tp -> static_error (type_expr_loc tp) "This form of type is not supported here" None
 
 let own_pred_decls_for_enum l en ctors tparams =
@@ -1017,31 +1032,43 @@ let own_pred_decls_for_enum l en ctors tparams =
   own_pred_decls @ [own_pred_def]
 
 let parse_decls parse_rsspec_file =
-let rec parse_impl_rest l tparams = function%parser
+let rec parse_impl_rest l tparams stream =
+  let ptr_quals = Hashtbl.create 4 in
+  let parse_impl_type, _, _ = make_type_parsers (Some ptr_quals) in
+  stream |> function%parser
   [
-    parse_type as tp;
+    parse_impl_type as tp;
     [%let forClause = function%parser
-      [ (_, Kwd "for"); parse_type as tp ] -> Some tp
+      [ (_, Kwd "for"); parse_impl_type as tp ] -> Some tp
     | [ ] -> None
     ];
     (_, Kwd "{");
     [%let ds = rep parse_decl];
     (_, Kwd "}")
   ] ->
-  let (lx, x, targs) =
+  let (lx, x, targs, tpText) =
     match tp with
-    | IdentTypeExpr (lx, None, x) -> (lx, x, [])
-    | ManifestTypeExpr (lx, tp) -> (lx, Printf.sprintf "<impl %s>" (Verifast0.rust_string_of_type tp), [])
-    | ConstructedTypeExpr (lx, x, targs) -> (lx, x, targs)
+    | IdentTypeExpr (lx, None, x) ->
+      let tpText = if String.index_opt x ':' = None then x else Printf.sprintf "<impl %s<>>" x in
+      (lx, x, [], tpText)
+    | ManifestTypeExpr (lx, tp) ->
+      let s = Printf.sprintf "<impl %s>" (Verifast0.rust_string_of_type tp) in
+      (lx, s, [], s)
+    | PtrTypeExpr (lx, _) ->
+      let s = Printf.sprintf "<impl %s>" (string_of_type_expr ~ptr_quals tp) in
+      (lx, s, [], s)
+    | ConstructedTypeExpr (lx, x, targs) ->
+      let arg_strs = String.concat ", " (List.map (string_of_type_expr ~ptr_quals) targs) in
+      let tpText =
+        if String.index_opt x ':' = None then
+          x ^ (if targs = [] then "" else "::<" ^ arg_strs ^ ">")
+        else
+          Printf.sprintf "<impl %s<%s>>" x arg_strs
+      in
+      (lx, x, targs, tpText)
     | _ -> static_error (type_expr_loc tp) "This form of type is not supported here" None
   in
-  let tpText =
-    if String.index_opt x ':' = None then
-      x ^ (if targs = [] then "" else "::<" ^ String.concat ", " (List.map string_of_type_expr targs) ^ ">")
-    else
-      Printf.sprintf "<impl %s<%s>>" x (String.concat ", " (List.map string_of_type_expr targs))
-  in
-  let prefix = match forClause with None -> tpText | Some tp -> Printf.sprintf "<%s as %s>" tpText (string_of_type_expr tp) in
+  let prefix = match forClause with None -> tpText | Some tp -> Printf.sprintf "<%s as %s>" tpText (string_of_type_expr ~ptr_quals tp) in
   let prefix = prefix ^ "::" in
   let ds = ds |> List.flatten in
   let specializations =

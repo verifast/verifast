@@ -1,0 +1,8 @@
+struct Slot<T>;
+
+impl<T> Slot<*const T> {
+    fn get_mut(self: Slot<*const T>) -> *mut T;
+    //@ req true;
+    //@ ens true;
+    //@ on_unwind_ens false;
+}

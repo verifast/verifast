@@ -1,0 +1,41 @@
+struct Slot<T>;
+struct Pair<A, B>;
+
+impl<T> Slot<*mut T> {
+    fn get_mut(self: Slot<*mut T>) -> *mut T;
+    //@ req true;
+    //@ ens true;
+    //@ on_unwind_ens false;
+}
+
+impl<T> Slot<*const T> {
+    fn get_const(self: Slot<*const T>) -> *const T;
+    //@ req true;
+    //@ ens true;
+    //@ on_unwind_ens false;
+}
+
+impl<T> Slot<*mut *const T> {
+    fn get_nested(self: Slot<*mut *const T>) -> *mut *const T;
+    //@ req true;
+    //@ ens true;
+    //@ on_unwind_ens false;
+}
+
+impl<A, B> Pair<*mut A, *const B> {
+    fn first(self: Pair<*mut A, *const B>) -> *mut A;
+    //@ req true;
+    //@ ens true;
+    //@ on_unwind_ens false;
+}
+
+mod sub {
+    struct Inner<T>;
+
+    impl<T> Inner<*mut T> {
+        fn get(self: Inner<*mut T>) -> *mut T;
+        //@ req true;
+        //@ ens true;
+        //@ on_unwind_ens false;
+    }
+}
