@@ -18,6 +18,15 @@ verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
 begin_sequential
+  cd extern_spec_raw_ptr_qualifier
+    rustc --edition 2021 --crate-type=lib --crate-name=raw_ptr_ext ext.rs -o libraw_ptr_ext.rlib
+    verifast -extern_spec raw_ptr_ext=ext.rsspec -rustc_args "--edition 2021 --extern raw_ptr_ext=libraw_ptr_ext.rlib" client.rs
+    verifast -allow_should_fail -allow_dead_code -extern_spec raw_ptr_ext=ext_mismatch.rsspec -rustc_args "--edition 2021 --extern raw_ptr_ext=libraw_ptr_ext.rlib" client_mismatch.rs
+    verifast -allow_should_fail -extern_spec raw_ptr_ext=ext_unqualified.rsspec -rustc_args "--edition 2021 --extern raw_ptr_ext=libraw_ptr_ext.rlib" client.rs
+    del libraw_ptr_ext.rlib
+  cd ..
+end_sequential
+begin_sequential
 cd unverified
   cd platform
     cargo build
