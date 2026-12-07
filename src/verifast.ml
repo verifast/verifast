@@ -172,6 +172,52 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           assume_not_null lval_ref_params
         | _ -> cont ()
 
+  (* The order in which the arguments of a predicate constructor are checked when
+     its type arguments are inferred. An argument whose declared type is a bare
+     type parameter takes the type of the expression, and an integer expression
+     without a type, such as 1 + 0, fixes it to a default integer type. Such
+     arguments are therefore checked after those whose declared type constrains
+     the parameter, such as p: *T, and integer expressions last. *)
+  let rec is_int_literal_expr = function
+      IntLit _ | WIntLit _ -> true
+    | Operation (_, _, es) -> es <> [] && List.for_all is_int_literal_expr es
+    | _ -> false
+  let predctor_arg_check_rank tpenv = function
+      (LitPat e, (_, (GhostTypeParam x | RealTypeParam x))) when List.mem_assoc x tpenv ->
+      if is_int_literal_expr e then 2 else 1
+    | (LitPat e, _) when is_int_literal_expr e -> 2
+    | _ -> 0
+
+  (* Binds the still unresolved lifetime type arguments of a predicate constructor
+     by matching a declared parameter type against the type of the argument, for
+     example 'a in r: &'a u8 against an argument of type &'b u8. Only lifetime
+     parameters of the constructor are bound, and only to a named or 'static
+     lifetime. *)
+  let rec infer_predctor_lifetime_targs tpenv declared actual =
+    let is_lifetime = function
+        StaticLifetime -> true
+      | GhostTypeParam x | BoundedGhostTypeParam (x, _) -> x <> "" && x.[0] = '\''
+      | _ -> false
+    in
+    match declared, unfold_inferred_type actual with
+      RustRefType (GhostTypeParam x, _, d), RustRefType (lft, _, a) ->
+      begin match List.assoc_opt x tpenv with
+        Some tp ->
+        begin match unfold_inferred_type tp, unfold_inferred_type lft with
+          InferredType _, lft when is_lifetime lft -> ignore (unify_relaxed tp lft)
+        | _ -> ()
+        end
+      | None -> ()
+      end;
+      infer_predctor_lifetime_targs tpenv d a
+    | (PtrType d | RustRefType (_, _, d)), (PtrType a | RustRefType (_, _, a)) ->
+      infer_predctor_lifetime_targs tpenv d a
+    | InductiveType (i1, ds), InductiveType (i2, as_) when i1 = i2 && List.length ds = List.length as_ ->
+      List.iter2 (infer_predctor_lifetime_targs tpenv) ds as_
+    | StructType (s1, ds), StructType (s2, as_) when s1 = s2 && List.length ds = List.length as_ ->
+      List.iter2 (infer_predctor_lifetime_targs tpenv) ds as_
+    | _ -> ()
+
   let rec verify_stmt (pn,ilist) blocks_done lblenv tparams boxes pure leminfo funcmap predinstmap sizemap tenv ghostenv h env s tcont return_cont econt =
     let l = stmt_loc s in
     if not (is_transparent_stmt s) then begin !stats#stmtExec l; reportStmtExec l end;
@@ -1399,7 +1445,10 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             end
           | Some (PredCtorInfo (lp, predctor_tparams, ps1, ps2, inputParamCount, body, funcsym)) ->
             reportUseSite DeclKind_Predicate lp l;
+            (* Without explicit type arguments, they are inferred from the constructor arguments. *)
+            let infer_targs = targs = [] && predctor_tparams <> [] in
             let tpenv =
+              if infer_targs then List.map (fun x -> (x, InferredType (object end, ref Unconstrained))) predctor_tparams else
               match zip predctor_tparams targs with
                 Some bs -> bs
               | None -> static_error l "Incorrect number of type arguments" None
@@ -1408,14 +1457,34 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               match zip pats0 ps1 with
                 None -> static_error l "Incorrect number of predicate constructor arguments." None
               | Some bs ->
-                bs |> List.map begin function
-                  (LitPat e, (x, t)) ->
-                  let t' = instantiate_type tpenv t in
-                  let w = check_expr_t (pn,ilist) tparams tenv e t' in
-                  let v = ev w in
-                  (x, prover_convert_term v t' t)
-                | _ -> static_error l "Predicate constructor arguments must be expressions." None
-                end
+                (* Check every argument before evaluating any, so that an inferred type
+                   argument is resolved by all arguments; see predctor_arg_check_rank for the
+                   order. *)
+                let checked =
+                  let check_arg = function
+                    (LitPat e, (x, t)) ->
+                    if infer_targs then begin
+                      let (_, actual) = check_expr (pn,ilist) tparams tenv e in
+                      infer_predctor_lifetime_targs tpenv t actual
+                    end;
+                    let t' = instantiate_type tpenv t in
+                    (x, t, t', check_expr_t (pn,ilist) tparams tenv e t')
+                  | _ -> static_error l "Predicate constructor arguments must be expressions." None
+                  in
+                  let indexed = List.mapi (fun i b -> (i, b)) bs in
+                  let ranked = if infer_targs then List.stable_sort (fun (_, b1) (_, b2) -> compare (predctor_arg_check_rank tpenv b1) (predctor_arg_check_rank tpenv b2)) indexed else indexed in
+                  ranked |> List.map (fun (i, b) -> (i, check_arg b))
+                  |> List.sort (fun (i, _) (j, _) -> compare i j) |> List.map snd
+                in
+                checked |> List.map (fun (x, t, t', w) -> (x, prover_convert_term (ev w) t' t))
+            in
+            let tpenv =
+              if not infer_targs then tpenv else
+              tpenv |> List.map begin fun (x, tp) ->
+                match unfold_inferred_type tp with
+                  InferredType _ -> static_error l ("Cannot infer type argument " ^ x ^ " of this predicate constructor; please supply the type arguments.") None
+                | tp -> (x, tp)
+              end
             in
             let targs_typeids = List.map (fun (x, tp) -> (x ^ "_typeid", typeid_of_core l env tp)) tpenv in
             let g_symb = mk_app funcsym (List.map snd targs_typeids @ List.map (fun (x, t) -> t) bs0) in
@@ -1751,23 +1820,46 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               end
             | Some (PredCtorInfo (lpred, predctor_tparams, ps1, ps2, inputParamCount, body, funcsym)) ->
               reportUseSite DeclKind_Predicate lpred l;
+              (* Without explicit type arguments, they are inferred from the constructor arguments. *)
+              let infer_targs = targs = [] && predctor_tparams <> [] in
               let tpenv =
+                if infer_targs then List.map (fun x -> (x, InferredType (object end, ref Unconstrained))) predctor_tparams else
                 match zip predctor_tparams targs with
-                  Some tpenv -> tpenv
+                  Some bs -> bs
                 | None -> static_error l "Incorrect number of type arguments" None
               in
               let bs0 =
                 match zip pats0 ps1 with
                   None -> static_error l "Incorrect number of predicate constructor arguments." None
                 | Some bs ->
-                  bs |> List.map begin function
-                    (LitPat e, (x, t)) ->
-                    let t' = instantiate_type tpenv t in
-                    let w = check_expr_t (pn,ilist) tparams tenv e t' in
-                    let v = ev w in
-                    (x, prover_convert_term v t' t)
-                  | _ -> static_error l "Predicate constructor arguments must be expressions." None
-                  end
+                  (* Check every argument before evaluating any, so that an inferred type
+                     argument is resolved by all arguments; see predctor_arg_check_rank for the
+                     order. *)
+                  let checked =
+                    let check_arg = function
+                      (LitPat e, (x, t)) ->
+                      if infer_targs then begin
+                        let (_, actual) = check_expr (pn,ilist) tparams tenv e in
+                        infer_predctor_lifetime_targs tpenv t actual
+                      end;
+                      let t' = instantiate_type tpenv t in
+                      (x, t, t', check_expr_t (pn,ilist) tparams tenv e t')
+                    | _ -> static_error l "Predicate constructor arguments must be expressions." None
+                    in
+                    let indexed = List.mapi (fun i b -> (i, b)) bs in
+                    let ranked = if infer_targs then List.stable_sort (fun (_, b1) (_, b2) -> compare (predctor_arg_check_rank tpenv b1) (predctor_arg_check_rank tpenv b2)) indexed else indexed in
+                    ranked |> List.map (fun (i, b) -> (i, check_arg b))
+                    |> List.sort (fun (i, _) (j, _) -> compare i j) |> List.map snd
+                  in
+                  checked |> List.map (fun (x, t, t', w) -> (x, prover_convert_term (ev w) t' t))
+              in
+              let tpenv =
+                if not infer_targs then tpenv else
+                tpenv |> List.map begin fun (x, tp) ->
+                  match unfold_inferred_type tp with
+                    InferredType _ -> static_error l ("Cannot infer type argument " ^ x ^ " of this predicate constructor; please supply the type arguments.") None
+                  | tp -> (x, tp)
+                end
               in
               let targs_typeids = List.map (fun (x, tp) -> (x ^ "_typeid", typeid_of_core l env tp)) tpenv in
               let g_symb = mk_app funcsym (List.map snd targs_typeids @ List.map (fun (x, t) -> t) bs0) in
