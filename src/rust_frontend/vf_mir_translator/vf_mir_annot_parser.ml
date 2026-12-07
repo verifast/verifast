@@ -8,16 +8,52 @@ module Make (Args : VF_MIR_ANNOT_PARSER_ARGS) = struct
   type src_pos = Ast.srcpos
   type src_span = Ast.loc0
 
+  let make_lexer start_pos text =
+    Lexer.make_lexer_core
+      Parser.rust_keywords
+      Parser.rust_ghost_keywords start_pos
+      text
+      Args.report_range (* inComment *) false (* inGhostRange *) false
+      (* exceptionOnError *) true Args.report_should_fail
+      Lexer.default_file_options.annot_char
+
+  (* In a function of an inherent impl block, the type that ghost code names
+     Self, written as an alias applied to the impl's generic parameters. *)
+  let self_type_alias : string option ref = ref None
+
+  (* Replaces each Self token with the tokens of [alias]. The replacement tokens
+     get the location of the Self token, so the locations of all other tokens
+     stay those of the source. *)
+  let substitute_self alias token_stream =
+    let _, _, alias_stream, _, _ = make_lexer ("<Self>", 1, 1) alias in
+    let rec alias_tokens acc =
+      match Lexer.Stream.peek alias_stream with
+      | None | Some (_, Lexer.Eof) -> List.rev acc
+      | Some (_, tk) -> Lexer.Stream.junk alias_stream; alias_tokens (tk :: acc)
+    in
+    let alias_tokens = alias_tokens [] in
+    let pending = ref [] in
+    Lexer.Stream.from (fun _ ->
+      match !pending with
+      | tk :: rest -> pending := rest; Some tk
+      | [] ->
+        match Lexer.Stream.peek token_stream with
+        | Some (l, Lexer.Kwd "Self") ->
+          Lexer.Stream.junk token_stream;
+          begin match List.map (fun tk -> (l, tk)) alias_tokens with
+          | tk :: rest -> pending := rest; Some tk
+          | [] -> None
+          end
+        | Some _ as tk -> Lexer.Stream.junk token_stream; tk
+        | None -> None)
+
   let token_stream_from_annot ((start_pos, text) : src_pos * string) =
-    let get_current_loc, _, token_stream, _, _ =
-      Lexer.make_lexer_core
-        Parser.rust_keywords
-        Parser.rust_ghost_keywords start_pos
-        (* append a newline to be able to parse //@ annotations *)
-        (text ^ "\n")
-        Args.report_range (* inComment *) false (* inGhostRange *) false
-        (* exceptionOnError *) true Args.report_should_fail
-        Lexer.default_file_options.annot_char
+    (* append a newline to be able to parse //@ annotations *)
+    let get_current_loc, _, token_stream, _, _ = make_lexer start_pos (text ^ "\n") in
+    let token_stream =
+      match !self_type_alias with
+      | None -> token_stream
+      | Some alias -> substitute_self alias token_stream
     in
     (get_current_loc, token_stream)
 

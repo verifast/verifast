@@ -786,6 +786,36 @@ use rustc_span::RemapPathScopeComponents;
                 let mut trait_cpn = traits_cons_cpn.reborrow().init_h();
                 let name = self.tcx.def_path_str(trait_def_id);
                 trait_cpn.set_name(&name);
+                // VeriFast names the typeid of <T as Trait>::Assoc after the trait and the
+                // associated type. Export those that are known to be Sized.
+                let sized_trait = self.tcx.lang_items().sized_trait();
+                let sized_assoc_types: Vec<String> =
+                    if self.tcx.generics_of(trait_def_id).count() != 1 {
+                        Vec::new()
+                    } else {
+                        self.tcx
+                            .associated_items(trait_def_id)
+                            .in_definition_order()
+                            .filter(|item| {
+                                item.kind.as_def_kind() == rustc_hir::def::DefKind::AssocTy
+                                    && self.tcx.generics_of(item.def_id).own_params.is_empty()
+                                    && self.tcx.item_bounds(item.def_id).skip_binder().iter().any(
+                                        |clause| match clause.as_trait_clause() {
+                                            Some(trait_clause) => {
+                                                Some(trait_clause.def_id()) == sized_trait
+                                            }
+                                            None => false,
+                                        },
+                                    )
+                            })
+                            .map(|item| item.name().to_string())
+                            .collect()
+                    };
+                let mut sized_assoc_types_cpn =
+                    trait_cpn.reborrow().init_sized_assoc_types(sized_assoc_types.len());
+                for (i, assoc_type) in sized_assoc_types.iter().enumerate() {
+                    sized_assoc_types_cpn.set(i, assoc_type);
+                }
                 let mut required_fns_cpn = trait_cpn.reborrow().init_required_fns();
                 for item in self
                     .tcx
@@ -930,6 +960,7 @@ use rustc_span::RemapPathScopeComponents;
             // Encode traits (consumes annotations)
             self.encode_traits(&mut req_adt_defs, vf_mir_cpn.reborrow());
 
+            let mut expansion_spans = Vec::new();
             vf_mir_cpn.fill_bodies(&self.bodies, |mut body_cpn, (body, span)| {
                 Self::encode_span_data(
                     self.tcx,
@@ -937,17 +968,24 @@ use rustc_span::RemapPathScopeComponents;
                     body_cpn.reborrow().init_fn_sig_span(),
                 );
                 let body_span = body.span.data();
-                let mut annots = self
-                    .annots
-                    .extract_if(|annot| {
-                        body_span.contains(
-                            annot
-                                .span()
-                                .expect("Dummy annot found during serialization")
-                                .data(),
-                        )
-                    })
-                    .collect::<LinkedList<_>>();
+                let in_body = |annot: &Box<GhostRange>| {
+                    body_span.contains(
+                        annot
+                            .span()
+                            .expect("Dummy annot found during serialization")
+                            .data(),
+                    )
+                };
+                // All expansions of a macro share the annotations written in the macro
+                // body, so each such body gets its own copy. They are removed once all
+                // bodies are encoded.
+                let mut annots = if body.span.from_expansion() {
+                    let shared = self.annots.iter().filter(|annot| in_body(annot)).cloned().collect::<LinkedList<_>>();
+                    expansion_spans.push(body_span);
+                    shared
+                } else {
+                    self.annots.extract_if(|annot| in_body(annot)).collect::<LinkedList<_>>()
+                };
                 let mut_annots = annots.extract_if(|annot| {
                     annot.kind == GhostRangeKind::Mut
                 }).map(|annot| {
@@ -958,6 +996,12 @@ use rustc_span::RemapPathScopeComponents;
                 Self::encode_body(&mut enc_ctx, body_cpn);
                 req_adt_defs.extend(enc_ctx.get_req_adts());
             });
+            for span in expansion_spans {
+                let _ = self
+                    .annots
+                    .extract_if(|annot| span.contains(annot.span().expect("Dummy annot").data()))
+                    .count();
+            }
 
             // Encode directives
             vf_mir_cpn.fill_directives(&self.directives, |directive_cpn, directive| {
@@ -1224,6 +1268,11 @@ use rustc_span::RemapPathScopeComponents;
                             Self::encode_typesystem_constant(enc_ctx.tcx, enc_ctx, &const_, term_cpn.init_const()),
                     }
                 }
+                ty::ClauseKind::ConstArgHasType(const_, ty) => {
+                    let mut const_arg_cpn = clause_cpn.init_const_arg_has_type();
+                    Self::encode_typesystem_constant(enc_ctx.tcx, enc_ctx, &const_, const_arg_cpn.reborrow().init_const());
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, ty, const_arg_cpn.init_ty());
+                }
                 _ => clause_cpn.set_ignored(()),
             }
         }
@@ -1325,6 +1374,12 @@ use rustc_span::RemapPathScopeComponents;
                         Self::encode_generic_param_def(generic_param, generic_param_cpn);
                     },
                 );
+                // Lets ghost code in inherent impls refer to the impl's self type as Self.
+                if tcx.impl_opt_trait_id(impl_did).is_none() {
+                    body_cpn.set_is_inherent_impl_fn(true);
+                    let self_ty = tcx.type_of(impl_did).instantiate_identity().skip_normalization();
+                    Self::encode_ty(tcx, enc_ctx, self_ty, body_cpn.reborrow().init_inherent_impl_self_ty());
+                }
 
                 let impl_clauses = tcx.clauses_of(impl_did).clauses;
                 body_cpn.fill_impl_block_clauses(impl_clauses, |clause_cpn, clause| {
