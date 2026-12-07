@@ -2943,21 +2943,47 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                          Static ));
                 ] )
           in
+          let drop_call =
+            Ast.CallExpr
+              ( loc,
+                "std::ptr::drop_in_place",
+                [],
+                [],
+                [ LitPat (AddressOf (loc, place)) ],
+                Static )
+          in
+          let drop_stmt, unwind_targets =
+            if TranslatorArgs.ignore_unwind_paths then
+              (Ast.ExprStmt drop_call, [])
+            else
+              let unwind_stmts, unwind_targets =
+                translate_unwind_action (unwind_action_get drop_data_cpn) loc
+              in
+              ( Ast.SwitchStmt
+                  ( loc,
+                    drop_call,
+                    [
+                      Ast.SwitchStmtClause
+                        ( loc,
+                          CallExpr
+                            ( loc,
+                              "returning",
+                              [],
+                              [],
+                              [ LitPat (Var (loc, "__result")) ],
+                              Static ),
+                          [] );
+                      Ast.SwitchStmtClause
+                        ( loc,
+                          CallExpr (loc, "unwinding", [], [], [], Static),
+                          freeze_stmts @ unwind_stmts );
+                    ] ),
+                unwind_targets )
+          in
           Ok
-            ( unfreeze_stmts
-              @ [
-                  Ast.ExprStmt
-                    (CallExpr
-                       ( loc,
-                         "std::ptr::drop_in_place",
-                         [],
-                         [],
-                         [ LitPat (AddressOf (loc, place)) ],
-                         Static ));
-                ]
-              @ freeze_stmts,
+            ( unfreeze_stmts @ [ drop_stmt ] @ freeze_stmts,
               Mir.GotoTerminator (loc, target),
-              [ target ] )
+              target :: unwind_targets )
       | Assert assert_data_cpn ->
           (* `Assert { cond, expected, target, unwind }`: continue at `target` if `cond == expected`,
              otherwise panic (i.e. unwind). With -ignore_unwind_paths the panicking branch is
