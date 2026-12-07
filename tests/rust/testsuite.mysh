@@ -1,5 +1,6 @@
 begin_parallel
 verifast -allow_should_fail unsized_cast.rs
+verifast -allow_should_fail -allow_dead_code wide_ptr_ordering.rs
 verifast -allow_should_fail size_of_ptr_unsized.rs
 verifast -skip_specless_fns const_generic_param.rs
 verifast -allow_dead_code -allow_should_fail struct_layout.rs

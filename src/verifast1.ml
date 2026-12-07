@@ -4734,6 +4734,11 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       (WOperation (l, BitNot, [w], t), t, None)
     | Operation (l, (Le | Lt | Ge | Gt as operator), [e1; e2]) -> 
       let (w1, w2, t) = promote l e1 e2 in
+      begin match t with
+        PtrType pointeeType when is_rust && sizedness_of_type pointeeType <> Some true ->
+        static_error l "Ordered comparison of potentially wide pointers is not yet supported." None
+      | _ -> ()
+      end;
       (operation_expr funcmap l t operator w1 w2, boolt, None)
     | Operation (l, (Add | Sub as operator), [e1; e2]) ->
       let (w1, t1, value1) = check e1 in
