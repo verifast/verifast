@@ -172,6 +172,9 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           assume_not_null lval_ref_params
         | _ -> cont ()
 
+  let assume_rust_stack_origin addr cont =
+    if is_rust then assume_eq (mk_app !!ref_origin_symb [addr]) addr cont else cont ()
+
   let rec verify_stmt (pn,ilist) blocks_done lblenv tparams boxes pure leminfo funcmap predinstmap sizemap tenv ghostenv h env s tcont return_cont econt =
     let l = stmt_loc s in
     if not (is_transparent_stmt s) then begin !stats#stmtExec l; reportStmtExec l end;
@@ -1027,6 +1030,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             begin let Some block = !blockPtr in if not (List.mem_assoc x !block) then block := (x, is_const_var)::!block end;
             let addr_name = x ^ "_addr" in 
             let addr = get_unique_var_symb_non_ghost addr_name (PtrType Void) in
+            assume_rust_stack_origin addr @@ fun () ->
             match e, dialect with
             | Some (CallExpr _ as e), Some Cxx ->
               let w = check_expr_t (pn, ilist) tparams tenv e t in
@@ -1112,8 +1116,9 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             get_initial_value h env x t e $. fun h env v ->
             rocq_print_local_addr_taken !address_taken;
             if !address_taken then begin
-              let addr = get_unique_var_symb_non_ghost (x ^ "_addr") (PtrType t) in
               if pure then static_error l "Taking the address of a ghost variable is not allowed." None;
+              let addr = get_unique_var_symb_non_ghost (x ^ "_addr") (PtrType t) in
+              assume_rust_stack_origin addr @@ fun () ->
               let v = if e = None then None else Some v in
               produce_points_to_chunk_ l h t (if is_const_var then real_half else real_unit) addr RegularPointsTo v $. fun h ->
               iter h ((x, RefType(t)) :: tenv) ghostenv ((x, addr)::env) xs
@@ -3184,6 +3189,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let xvalue = List.assoc x env in
       let tenv' = update tenv x (RefType (List.assoc x tenv)) in
       let coef = if x_is_const then real_half else real_unit in
+      assume_rust_stack_origin addr @@ fun () ->
       produce_points_to_chunk l h t coef addr xvalue $. fun h' ->
       let env' = update env x addr in
       heapify_params h' tenv' env' ps cont
