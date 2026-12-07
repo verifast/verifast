@@ -484,6 +484,11 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let annot : Mir.annot = { span; raw } in
     Ok annot
 
+  (* In a function of an inherent impl block, the name that stands for Self in
+     ghost code, applied to the impl's generic parameters. The annotation parser
+     substitutes it for each Self token. *)
+  let self_type_alias = VfMirAnnotParser.self_type_alias
+
   let translate_annot_to_vf_parser_inp ({ span; raw } : Mir.annot) =
     let spos, epos = Ast.lexed_loc span in
     (spos, raw)
@@ -4801,7 +4806,31 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                     (TraitRd.RequiredFn.contract_get required_fn_cpn)))
       else required_fns
     in
-    ListAux.try_map (translate_trait_required_fn adt_defs name) required_fns
+    let* required_fn_decls =
+      ListAux.try_map (translate_trait_required_fn adt_defs name) required_fns
+    in
+    (* <T as Trait>::Assoc has typeid Trait::Assoc_typeid<T>(), as for traits
+       declared in .rsspec files. *)
+    let assoc_typeid_decls =
+      TraitRd.sized_assoc_types_get_list trait_cpn
+      |> List.map (fun assoc_type ->
+             let loc = Ast.dummy_loc in
+             Ast.Func
+               ( loc,
+                 Ast.Fixpoint,
+                 Ast.unbounded_tparams [ "Self" ],
+                 Some (Ast.PtrTypeExpr (loc, Ast.ManifestTypeExpr (loc, Ast.Void))),
+                 Printf.sprintf "%s::%s_typeid" name assoc_type,
+                 [],
+                 false,
+                 (None, None),
+                 None,
+                 false,
+                 None,
+                 false,
+                 [] ))
+    in
+    Ok (assoc_typeid_decls @ required_fn_decls)
 
   let decode_clause (clause_cpn : D.clause) =
     match clause_cpn with
@@ -6267,6 +6296,28 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             let [ variant_def_no_zst ] = variants_no_zst in
             let fds_no_zst = variant_def_no_zst.fields in
             let field_defs_no_zst = List.map translate_to_vf_field_def fds_no_zst in
+            (* Alignments of instances such as Atomic<i16>, computed by rustc. *)
+            (* An instance whose type arguments VeriFast cannot represent, such as
+               Box<str> or Wrap<Tag<'x'>> with a char const argument, gets no fact. *)
+            let instance_alignments =
+              instance_alignments_get_list adt_def_cpn
+              |> List.filter_map @@ fun instance_cpn ->
+                 let open AdtDefRd.InstanceAlignment in
+                 let alignment = alignment_get instance_cpn in
+                 if alignment = Stdint.Uint64.zero || alignment > Stdint.Uint64.of_int (1 lsl 29) then
+                   Ast.static_error def_loc "Invalid compiler-exported instance alignment" None;
+                 let translate arg_cpn =
+                   match translate_generic_arg (D.decode_generic_arg arg_cpn) def_loc with
+                   | Ok (Mir.GenArgType ty_info) -> Some ty_info.vf_ty
+                   | _ -> None
+                   | exception (Ast.StaticError _ | Failure _) -> None
+                 in
+                 let targs = List.map translate (generic_args_get_list instance_cpn) in
+                 if List.mem None targs then None
+                 else
+                   Some (Ast.RustcInstanceAlignment (type_params_get_list instance_cpn,
+                     List.map Option.get targs, Stdint.Uint64.to_int alignment))
+            in
             let struct_decl =
               Ast.Struct
                 ( def_loc,
@@ -6278,7 +6329,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       (*instance_pred_decl list*) [],
                       (*is polymorphic*) false ),
                   (*struct_attr list*)
-                  if is_repr_c_get adt_def_cpn then [ ReprC ] else [] )
+                  let repr = if is_repr_c_get adt_def_cpn then [ Ast.ReprC ] else [] in
+                  let alignment = known_alignment_get adt_def_cpn in
+                  let attrs =
+                    if alignment = Stdint.Uint64.zero then repr
+                    else begin
+                      if vf_tparams <> [] || alignment > Stdint.Uint64.of_int (1 lsl 29) then
+                        Ast.static_error def_loc "Invalid compiler-exported concrete ABI alignment" None;
+                      Ast.RustcAbiAlignment (Stdint.Uint64.to_int alignment) :: repr
+                    end
+                  in
+                  attrs @ instance_alignments )
             in
             let struct_typedef_aux =
               Ast.TypedefDecl
@@ -8109,12 +8170,52 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let body_tr_defs_ctx =
         { adt_defs; directives = vf_mir_translator_directives; fn_specializer }
       in
+      (* Ghost code in an inherent impl refers to the impl's self type as Self. Each
+         such function gets a type alias for it, generic over the impl's parameters. *)
+      let self_alias_decls = ref [] in
       let* bodies_tr_res =
         Rocq_writer.rocq_print Args.rocq_writer "Definition bodies := ";
         Rocq_writer.rocq_print_big_list Args.rocq_writer @@ fun () ->
-        bodies_cpn |> ListAux.try_map @@ fun body_cpn ->
+        bodies_cpn |> List.mapi (fun i body_cpn -> (i, body_cpn)) |> ListAux.try_map @@ fun (i, body_cpn) ->
           Rocq_writer.rocq_print_big_list_element Args.rocq_writer @@ fun () ->
-          translate_body body_tr_defs_ctx body_cpn
+          let* () =
+            if BodyRd.is_inherent_impl_fn_get body_cpn then begin
+              let* loc = translate_span_data (BodyRd.fn_sig_span_get body_cpn) in
+              (* A self type that ghost code cannot name, for example one with
+                 lifetime arguments, or that cannot be translated, gets no
+                 alias. Ghost code that uses Self there is then reported as
+                 using an unknown type. *)
+              let self_ty =
+                try
+                  match translate_ty (BodyRd.inherent_impl_self_ty_get body_cpn) loc with
+                  | Ok self_ty -> Some self_ty
+                  | Error _ -> None
+                with Ast.StaticError _ | Failure _ -> None
+              in
+              match self_ty with
+              | None -> self_type_alias := None; Ok ()
+              | Some self_ty ->
+              let impl_params =
+                BodyRd.impl_block_generics_get_list body_cpn
+                |> List.map translate_generic_param_def |> List.map fst
+              in
+              (* Rust identifiers cannot contain $, so the alias cannot clash with a
+                 source type name. *)
+              let alias = Printf.sprintf "Self$%d" i in
+              let module_path = BodyRd.module_def_path_get body_cpn in
+              let full_name = if module_path = "" then alias else module_path ^ "::" ^ alias in
+              self_alias_decls := Ast.TypedefDecl (loc, self_ty.vf_ty, full_name, impl_params) :: !self_alias_decls;
+              self_type_alias :=
+                Some (if impl_params = [] then alias else alias ^ "<" ^ String.concat ", " impl_params ^ ">");
+              Ok ()
+            end else begin
+              self_type_alias := None;
+              Ok ()
+            end
+          in
+          let result = translate_body body_tr_defs_ctx body_cpn in
+          self_type_alias := None;
+          result
       in
       Rocq_writer.rocq_print Args.rocq_writer ".\n";
       let body_sig_opts, body_decls, debug_infos =
@@ -8138,7 +8239,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let decls =
         List.map
           (modularize_decl module_imports_map)
-          (ty_alias_decls @ traits_decls @ trait_impl_prototypes @ adt_decls @ aux_decls
+          (ty_alias_decls @ !self_alias_decls @ traits_decls @ trait_impl_prototypes @ adt_decls @ aux_decls
          @ adts_full_bor_content_preds @ adts_proof_obligs)
         @ ghost_decls
         @ List.map
