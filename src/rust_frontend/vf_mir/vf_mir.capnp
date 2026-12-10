@@ -643,6 +643,9 @@ struct Rvalue {
                 ge @14: Void;
                 gt @15: Void;
                 offset @16: Void;
+                addWithOverflow @17: Void;
+                subWithOverflow @18: Void;
+                mulWithOverflow @19: Void;
             }
         }
         operator @0: BinOp;

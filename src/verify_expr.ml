@@ -2878,6 +2878,21 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       end
     | WFunCall (l, "#verifast_call_with_closure_genargs", [], [], Static) ->
       assert_false h env l "Function calls that pass closures are not yet supported" None
+    | WFunCall (l, ("#wrapping_add" | "#wrapping_sub" | "#wrapping_mul" as f), [t], [e1; e2], Static) ->
+      eval_h h env e1 $. fun h env v1 ->
+      eval_h h env e2 $. fun h env v2 ->
+      let v = match f with "#wrapping_add" -> ctxt#mk_add v1 v2 | "#wrapping_sub" -> ctxt#mk_sub v1 v2 | _ -> ctxt#mk_mul v1 v2 in
+      let min, max = limits_of_type t in
+      let in_range = ctxt#mk_and (ctxt#mk_le min v) (ctxt#mk_le v max) in
+      let r = ctxt#mk_ifthenelse in_range v (mk_truncate_term t v) in
+      assume_bounds r t;
+      cont h env r
+    | WFunCall (l, ("#overflowing_add" | "#overflowing_sub" | "#overflowing_mul" as f), [t], [e1; e2], Static) ->
+      eval_h h env e1 $. fun h env v1 ->
+      eval_h h env e2 $. fun h env v2 ->
+      let v = match f with "#overflowing_add" -> ctxt#mk_add v1 v2 | "#overflowing_sub" -> ctxt#mk_sub v1 v2 | _ -> ctxt#mk_mul v1 v2 in
+      let min, max = limits_of_type t in
+      cont h env (ctxt#mk_not (ctxt#mk_and (ctxt#mk_le min v) (ctxt#mk_le v max)))
     | WFunCall (l, "#inductive_discriminant", [InductiveType (i, targs)], w::discrExprs, Static) ->
       eval_h h env w $. fun h env v ->
       let (_, inductive_tparams, ctormap, _, _, _, _, _, _) = List.assoc i inductivemap in
