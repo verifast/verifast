@@ -6516,7 +6516,27 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     in
     let packed = List.mem Packed attrs in
     let repr_c = dialect <> Some Rust || List.mem ReprC attrs in
-    assume_axiom (fun _ _ s -> (sn ^ "_size_limits", s, ctxt#mk_and (ctxt#mk_lt (ctxt#mk_intlit 0) s) (ctxt#mk_le s max_uintptr_term)));
+    let rust_type_definitely_inhabited_non_zst = function
+      | Bool | Int _ | RustChar | Float | Double | LongDouble | PtrType _ -> true
+      | StructType (("std::ptr::NonNull" | "std::num::NonZero" | "std::alloc::Layout" | "std::ptr::Alignment"), _) -> true
+      | _ -> false
+    in
+    let rec rust_type_definitely_non_zst seen = function
+      | t when rust_type_definitely_inhabited_non_zst t -> true
+      | RustRefType _ -> true
+      | StaticArrayType (elemTp, LiteralConstType n) when sign_big_int (Z.to_big_int n) > 0 -> rust_type_definitely_non_zst seen elemTp
+      | InductiveType ("std::option::Option", [t_arg]) -> rust_type_definitely_inhabited_non_zst t_arg
+      | StructType (("std::ptr::Unique" | "std::boxed::Box" | "std::vec::Vec"), _) -> true
+      | StructType (sn0, _) when not (List.mem sn0 seen) ->
+        begin match try_assoc sn0 structmap with
+          Some (_, _, Some (_, fmap0, _), _, _) ->
+            List.exists (function (_, (_, Real, ft, _, _)) -> rust_type_definitely_non_zst (sn0 :: seen) ft | _ -> false) fmap0
+        | _ -> false
+        end
+      | _ -> false
+    in
+    let non_zst = dialect <> Some Rust || rust_type_definitely_non_zst [] (StructType (sn, [])) in
+    assume_axiom (fun _ _ s -> (sn ^ "_size_limits", s, ctxt#mk_and ((if non_zst then ctxt#mk_lt else ctxt#mk_le) (ctxt#mk_intlit 0) s) (ctxt#mk_le s max_uintptr_term)));
     match body_opt with
     | Some (_, fmap, _) ->
       let rec offset_iter fields current is_first =
