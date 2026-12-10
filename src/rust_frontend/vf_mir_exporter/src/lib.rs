@@ -334,6 +334,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
 struct TraitImplItemInfo {
     name: String,
     def_id: String,
+    assoc_ty_def_id: Option<rustc_hir::def_id::DefId>,
 }
 
 struct TraitImplInfo {
@@ -342,7 +343,7 @@ struct TraitImplInfo {
     is_unsafe: bool,
     is_negative: bool,
     of_trait: rustc_hir::def_id::DefId,
-    self_ty: rustc_hir::def_id::DefId,
+    self_ty: Option<rustc_hir::def_id::DefId>,
     items: Vec<TraitImplItemInfo>,
 }
 
@@ -377,39 +378,55 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
             rustc_hir::ItemKind::Impl(impl_) => {
                 if let Some(trait_impl_header) = &impl_.of_trait {
                     if let Some(of_trait) = trait_impl_header.trait_ref.trait_def_id() {
-                        if let rustc_hir::TyKind::Path(rustc_hir::QPath::Resolved(
-                            None,
-                            self_ty_path,
-                        )) = impl_.self_ty.kind
-                        {
-                            if let rustc_hir::def::Res::Def(
-                                rustc_hir::def::DefKind::Struct,
-                                self_ty,
-                            ) = self_ty_path.res
-                            {
-                                let mut items = Vec::<TraitImplItemInfo>::new();
-                                for item_id in impl_.items {
-                                    let item = self.tcx.hir_impl_item(*item_id);
-                                    items.push(
-                                        TraitImplItemInfo {
-                                            name: item.ident.to_string(),
-                                            def_id: self.tcx.def_path_str(item_id.owner_id.to_def_id())
-                                        }
-                                    );
-                                }
-                                self.trait_impls.push(TraitImplInfo {
-                                    def_id: item.owner_id.def_id,
-                                    span: item.span,
-                                    is_unsafe: trait_impl_header.safety == rustc_hir::Safety::Unsafe,
-                                    is_negative: match trait_impl_header.polarity {
-                                        rustc_hir::ImplPolarity::Negative(_) => true,
-                                        _ => false,
-                                    },
-                                    of_trait,
+                        let self_ty_opt = match impl_.self_ty.kind {
+                            rustc_hir::TyKind::Path(rustc_hir::QPath::Resolved(
+                                None,
+                                self_ty_path,
+                            )) => {
+                                if let rustc_hir::def::Res::Def(
+                                    rustc_hir::def::DefKind::Struct,
                                     self_ty,
-                                    items,
+                                ) = self_ty_path.res
+                                {
+                                    Some(Some(self_ty))
+                                } else {
+                                    None
+                                }
+                            }
+                            rustc_hir::TyKind::Ref(..) => Some(None),
+                            _ => None,
+                        };
+                        if let Some(self_ty) = self_ty_opt {
+                            let mut items = Vec::<TraitImplItemInfo>::new();
+                            for item_id in impl_.items {
+                                let impl_item = self.tcx.hir_impl_item(*item_id);
+                                let item_def_id = item_id.owner_id.to_def_id();
+                                let assoc_ty_def_id = match impl_item.kind {
+                                    rustc_hir::ImplItemKind::Type(_)
+                                        if self.tcx.generics_of(item_def_id).own_params.is_empty() =>
+                                    {
+                                        Some(item_def_id)
+                                    }
+                                    _ => None,
+                                };
+                                items.push(TraitImplItemInfo {
+                                    name: impl_item.ident.to_string(),
+                                    def_id: self.tcx.def_path_str(item_def_id),
+                                    assoc_ty_def_id,
                                 });
                             }
+                            self.trait_impls.push(TraitImplInfo {
+                                def_id: item.owner_id.def_id,
+                                span: item.span,
+                                is_unsafe: trait_impl_header.safety == rustc_hir::Safety::Unsafe,
+                                is_negative: match trait_impl_header.polarity {
+                                    rustc_hir::ImplPolarity::Negative(_) => true,
+                                    _ => false,
+                                },
+                                of_trait,
+                                self_ty,
+                                items,
+                            });
                         }
                     }
                 }
@@ -763,10 +780,25 @@ use rustc_span::RemapPathScopeComponents;
                     },
                 );
                 trait_impl_cpn.set_of_trait(&self.tcx.def_path_str(trait_impl.of_trait));
-                trait_impl_cpn.set_self_ty(&self.tcx.def_path_str(trait_impl.self_ty));
+                let self_ty_str = trait_impl
+                    .self_ty
+                    .map(|d| self.tcx.def_path_str(d))
+                    .unwrap_or_default();
+                trait_impl_cpn.set_self_ty(&self_ty_str);
                 trait_impl_cpn.fill_items(&trait_impl.items, |mut item_cpn, item| {
-                    item_cpn.set_name(&item.name); 
+                    item_cpn.set_name(&item.name);
                     item_cpn.set_def_id(&item.def_id);
+                    if let Some(assoc_def_id) = item.assoc_ty_def_id {
+                        let ty = self.tcx.type_of(assoc_def_id).skip_binder();
+                        Self::encode_ty(
+                            enc_ctx.tcx,
+                            &mut enc_ctx,
+                            ty,
+                            item_cpn.reborrow().init_assoc_ty().init_something(),
+                        );
+                    } else {
+                        item_cpn.reborrow().init_assoc_ty().set_nothing(());
+                    }
                 });
             });
         }

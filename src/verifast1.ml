@@ -1991,35 +1991,137 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     @ List.map (fun (cn, (l, _, _, _, _, _, _, tparams)) -> (cn, (l, List.length tparams))) interfmap1
     @ List.map (fun (cn, InterfaceInfo (l, _, _, _, _, tparams)) -> (cn, (l, List.length tparams))) interfmap0
 
-  let rec instantiate_type tpenv t =
+  let typeprojdefs : (string list * type_ * string * type_ list * string * type_) list ref = ref []
+
+  let rec match_proj_type tparams tpenv pat t =
+    let rec deref t =
+      match t with
+        InferredType (_, {contents = EqConstraint t'}) -> deref t'
+      | _ -> t
+    in
+    let t = deref t in
+    match pat, t with
+      GhostTypeParam x, _ when List.mem x tparams ->
+      begin match List.assoc_opt x tpenv with
+        Some t' -> if deref t' = t then Some tpenv else None
+      | None -> Some ((x, t) :: tpenv)
+      end
+    | StructType (s1, ts1), StructType (s2, ts2) when s1 = s2 && List.length ts1 = List.length ts2 ->
+      match_proj_types tparams tpenv ts1 ts2
+    | InductiveType (s1, ts1), InductiveType (s2, ts2) when s1 = s2 && List.length ts1 = List.length ts2 ->
+      match_proj_types tparams tpenv ts1 ts2
+    | RustRefType (l1, m1, a1), RustRefType (l2, m2, a2) when m1 = m2 ->
+      begin match l1 with
+        StaticLifetime -> match_proj_type tparams tpenv a1 a2
+      | GhostTypeParam x when List.mem x tparams ->
+        begin match match_proj_type tparams tpenv l1 l2 with
+          Some tpenv -> match_proj_type tparams tpenv a1 a2
+        | None -> None
+        end
+      | _ -> match_proj_type tparams tpenv a1 a2
+      end
+    | PtrType a1, PtrType a2 -> match_proj_type tparams tpenv a1 a2
+    | Slice a1, Slice a2 -> match_proj_type tparams tpenv a1 a2
+    | StaticArrayType (a1, n1), StaticArrayType (a2, n2) ->
+      begin match match_proj_type tparams tpenv a1 a2 with
+        Some tpenv -> match_proj_type tparams tpenv n1 n2
+      | None -> None
+      end
+    | ProjectionType (b1, tr1, as1, an1), ProjectionType (b2, tr2, as2, an2) when tr1 = tr2 && an1 = an2 && List.length as1 = List.length as2 ->
+      begin match match_proj_type tparams tpenv b1 b2 with
+        Some tpenv -> match_proj_types tparams tpenv as1 as2
+      | None -> None
+      end
+    | a, b -> if a = b then Some tpenv else None
+  and match_proj_types tparams tpenv ps ts =
+    match ps, ts with
+      [], [] -> Some tpenv
+    | p::ps, t::ts ->
+      begin match match_proj_type tparams tpenv p t with
+        Some tpenv -> match_proj_types tparams tpenv ps ts
+      | None -> None
+      end
+    | _ -> None
+
+  let rec normalize_projection_type fuel t traitName traitArgs assocTypeName =
+    if fuel <= 0 then ProjectionType (t, traitName, traitArgs, assocTypeName)
+    else
+    let rec find_match = function
+      [] -> None
+    | (tparams, pat_self, tr, pat_targs, assoc, rhs) :: rest ->
+      if tr = traitName && assoc = assocTypeName && List.length pat_targs = List.length traitArgs then
+        match match_proj_type tparams [] pat_self t with
+          Some tpenv ->
+          begin match match_proj_types tparams tpenv pat_targs traitArgs with
+            Some tpenv when List.for_all (fun x -> List.mem_assoc x tpenv) tparams -> Some (tpenv, rhs)
+          | _ -> find_match rest
+          end
+        | None -> find_match rest
+      else find_match rest
+    in
+    match find_match !typeprojdefs with
+      Some (tpenv, rhs) -> instantiate_type_core (fuel - 1) tpenv rhs
+    | None -> ProjectionType (t, traitName, traitArgs, assocTypeName)
+
+  and instantiate_type tpenv t = instantiate_type_core 32 tpenv t
+  and instantiate_type_core fuel tpenv t =
     if tpenv = [] then t else
     match t with
       RealTypeParam x | GhostTypeParam x | BoundedGhostTypeParam (x, _) -> (try List.assoc x tpenv  with _ -> failwith 
         (Printf.sprintf "not found! looking for %s in env %s" x (String.concat ", " (List.map (fun (a,b) -> a ^ "->" ^ (string_of_type b)) tpenv))))
-    | PtrType t -> PtrType (instantiate_type tpenv t)
-    | RustRefType (lft, kind, t) -> RustRefType (instantiate_type tpenv lft, kind, instantiate_type tpenv t)
-    | InductiveType (i, targs) -> InductiveType (i, List.map (instantiate_type tpenv) targs)
-    | PredType ([], pts, inputParamCount, inductiveness) -> PredType ([], List.map (instantiate_type tpenv) pts, inputParamCount, inductiveness)
-    | PureFuncType (t1, t2) -> PureFuncType (instantiate_type tpenv t1, instantiate_type tpenv t2)
+    | PtrType t -> PtrType (instantiate_type_core fuel tpenv t)
+    | RustRefType (lft, kind, t) -> RustRefType (instantiate_type_core fuel tpenv lft, kind, instantiate_type_core fuel tpenv t)
+    | InductiveType (i, targs) -> InductiveType (i, List.map (instantiate_type_core fuel tpenv) targs)
+    | PredType ([], pts, inputParamCount, inductiveness) -> PredType ([], List.map (instantiate_type_core fuel tpenv) pts, inputParamCount, inductiveness)
+    | PureFuncType (t1, t2) -> PureFuncType (instantiate_type_core fuel tpenv t1, instantiate_type_core fuel tpenv t2)
     | InferredType (_, t) ->
       begin match !t with
-      | EqConstraint t -> instantiate_type tpenv t
+      | EqConstraint t -> instantiate_type_core fuel tpenv t
       | _ -> assert false
       end
-    | ArrayType t -> ArrayType (instantiate_type tpenv t)
-    | StaticArrayType (t, n) -> StaticArrayType (instantiate_type tpenv t, instantiate_type tpenv n)
-    | StructType (sn, targs) -> StructType (sn, List.map (instantiate_type tpenv) targs)
-    | InlineFuncType rt -> InlineFuncType (instantiate_type tpenv rt)
+    | ArrayType t -> ArrayType (instantiate_type_core fuel tpenv t)
+    | StaticArrayType (t, n) -> StaticArrayType (instantiate_type_core fuel tpenv t, instantiate_type_core fuel tpenv n)
+    | StructType (sn, targs) -> StructType (sn, List.map (instantiate_type_core fuel tpenv) targs)
+    | InlineFuncType rt -> InlineFuncType (instantiate_type_core fuel tpenv rt)
     | ProjectionType (t, traitName, traitArgs, assocTypeName) ->
-      let t = instantiate_type tpenv t in
-      let traitArgs = List.map (instantiate_type tpenv) traitArgs in
+      let t = instantiate_type_core fuel tpenv t in
+      let traitArgs = List.map (instantiate_type_core fuel tpenv) traitArgs in
       begin match t with
         BoundedGhostTypeParam (x, {eqs}) ->
         begin match try_assoc (traitName, traitArgs, assocTypeName) eqs with
           Some t -> t
-        | None -> ProjectionType (t, traitName, traitArgs, assocTypeName)
+        | None ->
+          let rec eq_up_to_lfts t1 t2 =
+            let rec deref t =
+              match t with
+                InferredType (_, {contents = EqConstraint t'}) -> deref t'
+              | _ -> t
+            in
+            match deref t1, deref t2 with
+              RustRefType (_, m1, a1), RustRefType (_, m2, a2) -> m1 = m2 && eq_up_to_lfts a1 a2
+            | StructType (s1, ts1), StructType (s2, ts2) -> s1 = s2 && List.length ts1 = List.length ts2 && List.for_all2 eq_up_to_lfts ts1 ts2
+            | InductiveType (s1, ts1), InductiveType (s2, ts2) -> s1 = s2 && List.length ts1 = List.length ts2 && List.for_all2 eq_up_to_lfts ts1 ts2
+            | PtrType a1, PtrType a2 -> eq_up_to_lfts a1 a2
+            | Slice a1, Slice a2 -> eq_up_to_lfts a1 a2
+            | StaticArrayType (a1, n1), StaticArrayType (a2, n2) -> eq_up_to_lfts a1 a2 && eq_up_to_lfts n1 n2
+            | ProjectionType (b1, tr1, as1, an1), ProjectionType (b2, tr2, as2, an2) ->
+                tr1 = tr2 && an1 = an2 && eq_up_to_lfts b1 b2 && List.length as1 = List.length as2 && List.for_all2 eq_up_to_lfts as1 as2
+            | a, b -> a = b
+          in
+          let found =
+            List.find_opt
+              (fun ((tr, tas, an), _) ->
+                tr = traitName && an = assocTypeName
+                && List.length tas = List.length traitArgs
+                && List.for_all2 eq_up_to_lfts tas traitArgs)
+              eqs
+          in
+          begin match found with
+            Some (_, t) -> t
+          | None -> normalize_projection_type fuel t traitName traitArgs assocTypeName
+          end
         end
-      | _ -> ProjectionType (t, traitName, traitArgs, assocTypeName)
+      | _ -> normalize_projection_type fuel t traitName traitArgs assocTypeName
       end
     | Slice t -> Slice (instantiate_type tpenv t)
     | _ -> t
@@ -2238,7 +2340,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | ProjectionTypeExpr (l, te, traitName, traitArgs, assocTypeName) ->
       let t = check te in
       let traitArgs = List.map check traitArgs in
-      ProjectionType (t, traitName, traitArgs, assocTypeName)
+      normalize_projection_type 32 t traitName traitArgs assocTypeName
     | InferredTypeExpr l ->
       let t = InferredType (object end, ref Unconstrained) in
       reportInferredType l t;
@@ -2526,6 +2628,22 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
   
   let structmap = structmap1 @ structmap0
   let struct_sizedness_map = struct_sizedness_map1 @ struct_sizedness_map0
+
+  let () =
+    let collected =
+      ps |> flatmap @@ function PackageDecl (_, pn, ilist, ds) ->
+        ds |> flatmap @@ function
+          TypeProjDef (l, tparams, self_te, tr, targ_tes, assoc, rhs_te) ->
+          begin try
+            let pat_self = check_pure_type (pn, ilist) tparams Ghost self_te in
+            let pat_targs = List.map (check_pure_type (pn, ilist) tparams Ghost) targ_tes in
+            let rhs = check_pure_type (pn, ilist) tparams Ghost rhs_te in
+            [(tparams, pat_self, tr, pat_targs, assoc, rhs)]
+          with StaticError _ -> []
+          end
+        | _ -> []
+    in
+    typeprojdefs := collected
 
   let union_size = union_size_partial unionmap
 
@@ -6610,6 +6728,25 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         | _ -> ()
       end
     | _ -> ()
+    end
+
+  let () =
+    !typeprojdefs |> List.iteri begin fun idx (tparams, pat_self, tr, pat_targs, assoc, rhs) ->
+      let proj_fn_name = Printf.sprintf "%s::%s_typeid" tr assoc in
+      if List.mem_assoc proj_fn_name purefuncmap then begin
+        try
+          ctxt#begin_formal;
+          let targs_env = List.mapi (fun i x -> (x ^ "_typeid", ctxt#mk_bound i ctxt#type_inductive)) tparams in
+          let lhs_t = typeid_of_type_projection tr (List.map (typeid_of_core dummy_loc targs_env) pat_targs) assoc (typeid_of_core dummy_loc targs_env pat_self) in
+          let rhs_t = typeid_of_core dummy_loc targs_env rhs in
+          let eq_t = ctxt#mk_eq lhs_t rhs_t in
+          ctxt#end_formal;
+          if tparams = [] then
+            ctxt#assert_term eq_t
+          else
+            ctxt#assume_forall (Printf.sprintf "assoc_type_proj_%d" idx) [lhs_t] (List.map (fun _ -> ctxt#type_inductive) tparams) eq_t
+        with StaticError _ -> ctxt#end_formal
+      end
     end
 
   let () = if fno_strict_aliasing && List.mem_assoc "has_type" purefuncmap then begin
