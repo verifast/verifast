@@ -1407,7 +1407,12 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | WRead(_, e, _, _, _, _, _, _, _, _) -> expr_mark_addr_taken e locals
     | WReadInductiveField (_, e, _, _, _, _, _, _) -> expr_mark_addr_taken e locals
     | WSelect(_, e, _, _, _, _, _) -> expr_mark_addr_taken e locals
-    | ReadArray(_, e1, e2) -> (expr_mark_addr_taken e1 locals); (expr_mark_addr_taken e2 locals)
+    | ReadArray(_, e1, e2) ->
+      begin match dialect, e1 with
+        Some Rust, (Var (_, x) | WVar (_, x, _)) -> mark_if_local locals x
+      | _ -> ()
+      end;
+      (expr_mark_addr_taken e1 locals); (expr_mark_addr_taken e2 locals)
     | WReadArray(_, e1, _, e2) -> (expr_mark_addr_taken e1 locals); (expr_mark_addr_taken e2 locals)
     | Deref(_, e) -> expr_mark_addr_taken e locals
     | WDeref(_, e, _) | WReadUnionMember (_, e, _, _, _, _, _) -> expr_mark_addr_taken e locals
@@ -1794,6 +1799,9 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         produce_array_chunk h env false elemTp addr elems elemCountTerm
       | _, MaybeUninitTerm term ->
         produce_array_chunk h env true elemTp addr term elemCountTerm
+      | _, Term v when dialect = Some Rust ->
+        produce_points_to_chunk_ l h tp coef addr RegularPointsTo (Some v) $. fun h ->
+        cont h env
       | _ ->
         let elems = get_unique_var_symb "elems" (list_type (if init = Uninitialized then option_type elemTp else elemTp)) in
         begin fun cont ->
@@ -1930,9 +1938,20 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let elemCountTerm = eval_const_type l typeid_env elemCount in
       begin match dialect with
         Some Rust ->
-        let pats = [TermPat addr; TermPat (elemCountTerm); dummypat] in
-        consume_chunk rules h typeid_env [] [] [] l ((if consumeUninitChunk then array__symb () else array_symb ()), true) [elemTp] real_unit coefpat (Some 2) pats $. fun chunk h _ [_; _; elems] _ _ _ _ ->
-        cont [chunk] h (Some elems)
+        let has_whole_array_chunk =
+          List.exists (function
+            Chunk (gn, [t'], _, [a; _], _) ->
+              (predname_eq gn (generic_points_to_symb (), true) || (consumeUninitChunk && predname_eq gn (generic_points_to__symb (), true))) &&
+              definitely_equal a addr &&
+              (match unfold_inferred_type t' with StaticArrayType _ -> true | _ -> false)
+          | _ -> false) h
+        in
+        if has_whole_array_chunk then
+          consume_points_to_chunk ()
+        else
+          let pats = [TermPat addr; TermPat (elemCountTerm); dummypat] in
+          consume_chunk rules h typeid_env [] [] [] l ((if consumeUninitChunk then array__symb () else array_symb ()), true) [elemTp] real_unit coefpat (Some 2) pats $. fun chunk h _ [_; _; elems] _ _ _ _ ->
+          cont [chunk] h (Some elems)
       | _ ->
       match try_pointee_pred_symb0 elemTp with
         Some (_, _, _, arrayPredSymb, _, _, _, _, _, _, _, uninitArrayPredSymb) ->
@@ -2638,6 +2657,15 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       | LValues.Field (l, target, fparent, tparams, fname, tp, targs, fvalue, fghost, f_symb, f_symb__opt) ->
         has_heap_effects();
         if pure && fghost = Real then static_error l "Cannot write in a pure context" None;
+        let tp_inst = instantiate_type (List.combine tparams targs) tp in
+        begin match dialect, target, unfold_inferred_type tp_inst with
+          Some Rust, Some target_ptr, StaticArrayType _ ->
+            let faddr = field_address l env target_ptr fparent targs fname in
+            let coefpat, coef = match assignment_kind with Mutation -> real_unit_pat, real_unit | Initialization -> TermPat real_half, real_half in
+            consume_c_object_core_core l coefpat faddr tp_inst h env true true $. fun _ h _ ->
+            produce_c_object l coef faddr tp_inst eval_h (Term value) false true h env $. fun h env ->
+            cont h env
+        | _ ->
         let targets =
           match target with
             Some t -> [t]
@@ -2652,6 +2680,7 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         let coef = match assignment_kind with Mutation -> real_unit | Initialization -> real_half in
         consume_chunk rules h env [] env [] l (f_symb_used, true) targs coef real_unit_pat (Some 1) pats $. fun _ h _ _ _ _ _ _ ->
         cont (Chunk ((f_symb, true), targs, coef, targets @ [value], None)::h) env
+        end
       | LValues.ValueField (l, w, getter, setter, tp0, tp) ->
         read_lvalue h env w $. fun h env x ->
         let x = ctxt#mk_app setter [x; prover_convert_term value tp tp0] in
