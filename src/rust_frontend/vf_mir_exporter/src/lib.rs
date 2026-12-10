@@ -2440,6 +2440,9 @@ use rustc_span::RemapPathScopeComponents;
                 mir::BinOp::Ge => bin_op_cpn.set_ge(()),
                 mir::BinOp::Gt => bin_op_cpn.set_gt(()),
                 mir::BinOp::Offset => bin_op_cpn.set_offset(()),
+                mir::BinOp::AddWithOverflow => bin_op_cpn.set_add_with_overflow(()),
+                mir::BinOp::SubWithOverflow => bin_op_cpn.set_sub_with_overflow(()),
+                mir::BinOp::MulWithOverflow => bin_op_cpn.set_mul_with_overflow(()),
                 _ => todo!(),
             }
         }

@@ -3016,22 +3016,25 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let translate_bin_op (bin_op_cpn : BinOpRd.t) =
       let open BinOpRd in
       match get bin_op_cpn with
-      | Add -> Ok Ast.Add
-      | Sub -> Ok Ast.Sub
-      | Mul -> Ok Ast.Mul
-      | Div -> Ok Ast.Div
-      | Rem -> Ok Ast.Mod
-      | BitXor -> Ok Ast.BitXor
-      | BitAnd -> Ok Ast.BitAnd
-      | BitOr -> Ok Ast.BitOr
+      | Add -> Ok (`Regular Ast.Add)
+      | Sub -> Ok (`Regular Ast.Sub)
+      | Mul -> Ok (`Regular Ast.Mul)
+      | Div -> Ok (`Regular Ast.Div)
+      | Rem -> Ok (`Regular Ast.Mod)
+      | BitXor -> Ok (`Regular Ast.BitXor)
+      | BitAnd -> Ok (`Regular Ast.BitAnd)
+      | BitOr -> Ok (`Regular Ast.BitOr)
+      | AddWithOverflow -> Ok (`WithOverflow ("#wrapping_add", "#overflowing_add"))
+      | SubWithOverflow -> Ok (`WithOverflow ("#wrapping_sub", "#overflowing_sub"))
+      | MulWithOverflow -> Ok (`WithOverflow ("#wrapping_mul", "#overflowing_mul"))
       | Shl -> failwith "Todo: BinOp::Shl"
       | Shr -> failwith "Todo: BinOp::Shr"
-      | Eq -> Ok Ast.Eq
-      | Lt -> Ok Ast.Lt
-      | Le -> Ok Ast.Le
-      | Ne -> Ok Ast.Neq
-      | Ge -> Ok Ast.Ge
-      | Gt -> Ok Ast.Gt
+      | Eq -> Ok (`Regular Ast.Eq)
+      | Lt -> Ok (`Regular Ast.Lt)
+      | Le -> Ok (`Regular Ast.Le)
+      | Ne -> Ok (`Regular Ast.Neq)
+      | Ge -> Ok (`Regular Ast.Ge)
+      | Gt -> Ok (`Regular Ast.Gt)
       | Offset -> failwith "Todo: BinOp::Offset"
       | Undefined _ -> Error (`TrBinOp "Unknown binary operator")
 
@@ -3573,23 +3576,38 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       Ast.Var (loc, tmp_vl),
                       Ast.Var (loc, tmp_vr) )
               in
-              let assign_stmt =
-                Ast.ExprStmt
-                  (Ast.AssignExpr
-                     ( loc,
-                       lhs_place,
-                       (if lhs_place_is_mutable then Mutation
-                        else Initialization),
-                       Ast.Operation (loc, operator, [ exprl; exprr ]) ))
+              let assign_stmts =
+                let kind = if lhs_place_is_mutable then Ast.Mutation else Ast.Initialization in
+                match operator with
+                | `Regular op ->
+                    [ Ast.ExprStmt (Ast.AssignExpr (loc, lhs_place, kind, Ast.Operation (loc, op, [ exprl; exprr ]))) ]
+                | `WithOverflow (wrap_fn, ov_fn) ->
+                    [
+                      Ast.ExprStmt
+                        (Ast.AssignExpr
+                           ( loc,
+                             lhs_place,
+                             kind,
+                             Ast.InitializerList
+                               ( loc,
+                                 [
+                                   ( None,
+                                     Ast.CallExpr
+                                       (loc, wrap_fn, [], [], [ Ast.LitPat exprl; Ast.LitPat exprr ], Static) );
+                                   ( None,
+                                     Ast.CallExpr
+                                       (loc, ov_fn, [], [], [ Ast.LitPat exprl; Ast.LitPat exprr ], Static) );
+                                 ] ) ));
+                    ]
               in
               match rvalue_binder_stmts with
-              | [] -> Ok [ assign_stmt ]
+              | [] -> Ok assign_stmts
               | _ ->
                   let block_stmt =
                     Ast.BlockStmt
                       ( loc,
                         (*decl list*) [],
-                        rvalue_binder_stmts @ [ assign_stmt ],
+                        rvalue_binder_stmts @ assign_stmts,
                         loc,
                         ref [] )
                   in

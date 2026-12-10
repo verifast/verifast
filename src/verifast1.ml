@@ -5017,6 +5017,12 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         | _ -> static_error l "List expression must not contain patterns" None
       in
       check (to_list_expr pats)
+    | CallExpr (l, ("#wrapping_add" | "#wrapping_sub" | "#wrapping_mul" as f), [], [], [LitPat e1; LitPat e2], Static) ->
+      let (w1, w2, t) = promote l e1 e2 in
+      (WFunCall (l, f, [t], [w1; w2], Static), t, None)
+    | CallExpr (l, ("#overflowing_add" | "#overflowing_sub" | "#overflowing_mul" as f), [], [], [LitPat e1; LitPat e2], Static) ->
+      let (w1, w2, t) = promote l e1 e2 in
+      (WFunCall (l, f, [t], [w1; w2], Static), boolt, None)
     | CallExpr (l, "#inductive_discriminant", [discrTp], [], LitPat e::discrExprs, Static) ->
       let discrTp = check_pure_type (pn,ilist) tparams Ghost discrTp in
       let w, t, _ = check e in
@@ -5504,7 +5510,18 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     check_expr_t_core_core functypemap funcmap classmap interfmap (pn, ilist) tparams tenv inAnnotation e t0 false
   and check_expr_t_core_core functypemap funcmap classmap interfmap (pn,ilist) tparams tenv (inAnnotation: bool option) e t0 isCast =
     match (e, unfold_inferred_type t0) with
-      (Operation(l, Div, [IntLit(_, i1, _, _, _); IntLit(_, i2, _, _, _)]), RealType) -> RealLit(l, (num_of_big_int i1) // (num_of_big_int i2), None)
+    | InitializerList (linit, es), (StructType (sn, targs) as t) ->
+      let (_, s_tparams, Some (_, fds, _), _, _) = List.assoc sn structmap in
+      let s_tpenv = List.combine s_tparams targs in
+      let ws =
+        List.map2
+          (fun (f, (_, _, tp, _, _)) (_, e) ->
+            let tp' = instantiate_type s_tpenv tp in
+            (Some (linit, f), check_expr_t_core functypemap funcmap classmap interfmap (pn,ilist) tparams tenv inAnnotation e tp'))
+          fds es
+      in
+      CastExpr (linit, ManifestTypeExpr (linit, t), InitializerList (linit, ws))
+    | (Operation(l, Div, [IntLit(_, i1, _, _, _); IntLit(_, i2, _, _, _)]), RealType) -> RealLit(l, (num_of_big_int i1) // (num_of_big_int i2), None)
     | (IntLit (l, n, _, _, _), PtrType _) when eq_big_int n zero_big_int -> WPureFunCall (l, "null_pointer", [], [])
     | (IntLit (l, n, _, _, _), PtrType _) when isCast ->
       if is_rust then
