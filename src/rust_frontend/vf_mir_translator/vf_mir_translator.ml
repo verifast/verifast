@@ -412,10 +412,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       Rust_parser.flatten_module_decls loc []
         [ Ast.ModuleDecl (loc, crateName, [], ds) ]
     in
+    let std_lib_path =
+      Filename.concat
+        (Filename.dirname Sys.executable_name)
+        "rust/std/lib.rsspec"
+    in
+    let deps =
+      if header_path = std_lib_path then [ prelude_path ]
+      else [ prelude_path; std_lib_path ]
+    in
     let header =
       ( Ast.dummy_loc,
         (Lexer.AngleBracketInclude, header_name, header_path),
-        [ prelude_path ],
+        deps,
         decls )
     in
     [ header ]
