@@ -115,6 +115,7 @@ let closure_parent_def_path def_path =
 let rec bodies_are_identical def_path body0 body1 =
   body0.def_kind = body1.def_kind &&
   if body0.def_kind = Closure then
+    load_span_snippet (decode_body_span body0) = load_span_snippet (decode_body_span body1) &&
     let parent_def_path = closure_parent_def_path def_path in
     match List.assoc_opt parent_def_path original_bodies, List.assoc_opt parent_def_path verified_bodies with
     | Some parent_body0, Some parent_body1 ->

@@ -418,10 +418,15 @@ struct Clause {
         projectionTerm @0: AliasTerm;
         term @1: Term; # G
     }
+    struct TypeOutlives { # T: 'a
+        ty @0: Ty;
+        region @1: Region;
+    }
     union {
         outlives @0: Outlives;
         trait @2: Trait;
         projection @3: Projection;
+        typeOutlives @4: TypeOutlives;
         ignored @1: Void; # A clause that we are ignoring for now
     }
 }

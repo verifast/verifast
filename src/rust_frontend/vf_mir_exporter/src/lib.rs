@@ -1224,6 +1224,11 @@ use rustc_span::RemapPathScopeComponents;
                             Self::encode_typesystem_constant(enc_ctx.tcx, enc_ctx, &const_, term_cpn.init_const()),
                     }
                 }
+                ty::ClauseKind::TypeOutlives(type_outlives_clause) => {
+                    let mut to_cpn = clause_cpn.init_type_outlives();
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, type_outlives_clause.0, to_cpn.reborrow().init_ty());
+                    Self::encode_region(enc_ctx.tcx, type_outlives_clause.1, to_cpn.init_region());
+                }
                 _ => clause_cpn.set_ignored(()),
             }
         }
