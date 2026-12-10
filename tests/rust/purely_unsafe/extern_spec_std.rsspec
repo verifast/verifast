@@ -1,0 +1,7 @@
+mod ptr {
+    impl<T> NonNull<T> {
+        unsafe fn add(self: NonNull<T>, count: usize) -> NonNull<T>;
+        //@ req count * std::mem::size_of::<T>() <= isize::MAX &*& pointer_within_limits(self.as_ptr() + count) == true &*& self.as_ptr() + count != 0;
+        //@ ens result.as_ptr() == self.as_ptr() + count;
+    }
+}
