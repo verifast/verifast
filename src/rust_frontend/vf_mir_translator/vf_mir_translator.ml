@@ -2041,16 +2041,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       | Field of string option * int
       | Downcast of int
       | BoxAsNonNull
+      | IndexElem of string * Ast.type_expr
 
-    let decode_place_element (place_elm : PlaceElementRd.t) : place_element =
+    let decode_place_element (loc : Ast.loc) (place_elm : PlaceElementRd.t) : (place_element, _) result =
       let open PlaceElementRd in
       match get place_elm with
       | Deref ->
         Rocq_writer.rocq_print_ident TranslatorArgs.rocq_writer "Deref";
-        Deref
+        Ok Deref
       | BoxAsNonNull _ ->
         Rocq_writer.rocq_print_ident TranslatorArgs.rocq_writer "BoxAsNonNull";
-        BoxAsNonNull
+        Ok BoxAsNonNull
       | Field field_data_cpn ->
           let open FieldData in
           let index = index_get field_data_cpn in
@@ -2061,8 +2062,14 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             | Something name_cpn ->
                 Some (SymbolRd.name_get (VfMirRd.of_pointer name_cpn))
           in
-          Field (name, Stdint.Uint32.to_int index)
-      | Downcast variant_index -> Downcast (Stdint.Uint32.to_int variant_index)
+          Ok (Field (name, Stdint.Uint32.to_int index))
+      | Downcast variant_index -> Ok (Downcast (Stdint.Uint32.to_int variant_index))
+      | Index idx_data_cpn ->
+          let open IndexData in
+          let idx_var = translate_local_decl_id (local_get idx_data_cpn) in
+          let* elem_ty = translate_ty (elem_ty_get idx_data_cpn) loc in
+          Ok (IndexElem (idx_var, elem_ty.Mir.vf_ty))
+      | _ -> Error (`TrPlaceElement "Unsupported place element")
 
     let translate_projection (loc : Ast.loc) (elems : place_element list)
         (e : Ast.expr) (e_is_mutable : bool) :
@@ -2070,6 +2077,24 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let rec iter elems =
         match elems with
         | [] -> (e, e_is_mutable)
+        | IndexElem (idx_var, elem_ty) :: Deref :: elems ->
+            let e1, _ = iter elems in
+            let base_ptr =
+              Ast.CastExpr
+                ( loc,
+                  Ast.PtrTypeExpr (loc, elem_ty),
+                  Ast.CallExpr
+                    ( loc,
+                      "strip_pointer_metadata",
+                      [],
+                      [],
+                      [ Ast.LitPat (Ast.CastExpr (loc, Ast.IdentTypeExpr (loc, None, "pointer"), e1)) ],
+                      Ast.Static ) )
+            in
+            (Ast.Deref (loc, Ast.Operation (loc, Ast.Add, [ base_ptr; Ast.Var (loc, idx_var) ])), true)
+        | IndexElem (idx_var, _) :: elems ->
+            let e1, e1_is_mutable = iter elems in
+            (Ast.ReadArray (loc, e1, Ast.Var (loc, idx_var)), e1_is_mutable)
         | Deref :: elems ->
             let e1, e1_is_mutable = iter elems in
             (Ast.Deref (loc, e1), true)
@@ -2107,12 +2132,12 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         Rocq_writer.rocq_print_string_literal TranslatorArgs.rocq_writer id
       end;
       let projection_cpn = projection_get_list place_cpn in
-      let place_elems =
+      let* place_elems =
         Rocq_writer.rocq_print_tuple_element TranslatorArgs.rocq_writer @@ fun () ->
           Rocq_writer.rocq_print_small_list TranslatorArgs.rocq_writer @@ fun () ->
-            projection_cpn |> List.map @@ fun pe_cpn ->
+            projection_cpn |> ListAux.try_map @@ fun pe_cpn ->
               Rocq_writer.rocq_print_small_list_element TranslatorArgs.rocq_writer @@ fun () ->
-                decode_place_element pe_cpn
+                decode_place_element loc pe_cpn
       in
       Ok
         (translate_projection loc (List.rev place_elems)
