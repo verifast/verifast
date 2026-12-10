@@ -1108,6 +1108,8 @@ and of_decl = function
     S selfTypeName;
     S predName
   ])
+| TypeProjDef (l, tparams, self_te, tr, targs, assoc, rhs) ->
+  C ("TypeProjDef", [of_loc l; of_list s tparams; of_type_expr self_te; S tr; of_list of_type_expr targs; S assoc; of_type_expr rhs])
 | TypePredDef (l, tparams, te, predName, rhs) ->
   C ("TypePredDef", [
     of_loc l;

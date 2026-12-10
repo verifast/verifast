@@ -7653,10 +7653,12 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     trait_impls
     |> Util.flatmap
          (fun { of_trait; gen_args; self_ty; generics; clauses; items } ->
+           if self_ty = "" then [] else
            items
+           |> List.filter (fun (it : D.trait_impl_item) -> it.assoc_ty = D.Nothing)
            |> List.map
                 (fun
-                  ({ name = item_name; def_id = item_def_id } :
+                  ({ name = item_name; def_id = item_def_id; _ } :
                     D.trait_impl_item)
                 ->
                   let trait_fn_name =
@@ -7709,6 +7711,121 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                         Some (item_def_id, substs' @ fn_substs)
                   in
                   (canonicalize_item_name trait_fn_name, specializer)))
+
+  let compute_trait_impl_assoc_type_defs trait_impls =
+    let rec te_free_idents acc te =
+      match te with
+      | Ast.IdentTypeExpr (_, None, x) -> x :: acc
+      | Ast.StructTypeExpr (_, _, _, _, ts)
+      | Ast.ConstructedTypeExpr (_, _, ts)
+      | Ast.PredTypeExpr (_, ts, _) -> List.fold_left te_free_idents acc ts
+      | Ast.PtrTypeExpr (_, t)
+      | Ast.ArrayTypeExpr (_, t)
+      | Ast.SliceTypeExpr (_, t)
+      | Ast.ConstTypeExpr (_, t)
+      | Ast.LValueRefTypeExpr (_, t) -> te_free_idents acc t
+      | Ast.StaticArrayTypeExpr (_, t, n) -> te_free_idents (te_free_idents acc t) n
+      | Ast.RustRefTypeExpr (_, lft, _, t) -> te_free_idents (te_free_idents acc lft) t
+      | Ast.ProjectionTypeExpr (_, t, _, ts, _) ->
+          List.fold_left te_free_idents (te_free_idents acc t) ts
+      | _ -> acc
+    in
+    let rec te_has_unsupported te =
+      match te with
+      | Ast.ManifestTypeExpr (_, (Ast.Void | Ast.AnyType)) -> true
+      | Ast.InferredTypeExpr _ -> true
+      | Ast.StructTypeExpr (_, Some sn, _, _, ts) ->
+          String.starts_with ~prefix:"std::tuple::" sn
+          || List.exists te_has_unsupported ts
+      | Ast.StructTypeExpr (_, None, _, _, ts)
+      | Ast.ConstructedTypeExpr (_, _, ts)
+      | Ast.PredTypeExpr (_, ts, _) -> List.exists te_has_unsupported ts
+      | Ast.PtrTypeExpr (_, t)
+      | Ast.ArrayTypeExpr (_, t)
+      | Ast.SliceTypeExpr (_, t)
+      | Ast.ConstTypeExpr (_, t)
+      | Ast.LValueRefTypeExpr (_, t) -> te_has_unsupported t
+      | Ast.StaticArrayTypeExpr (_, t, n) -> te_has_unsupported t || te_has_unsupported n
+      | Ast.RustRefTypeExpr (_, lft, _, t) -> te_has_unsupported lft || te_has_unsupported t
+      | Ast.ProjectionTypeExpr (_, t, _, ts, _) ->
+          te_has_unsupported t || List.exists te_has_unsupported ts
+      | _ -> false
+    in
+    trait_impls
+    |> Util.flatmap (fun { loc = limpl; of_trait; gen_args; generics; items; _ } ->
+           let trait_name = canonicalize_item_name of_trait in
+           let tparams =
+             generics
+             |> List.filter_map (fun ({ name; kind } : D.generic_param_def) ->
+                    match kind with
+                    | Lifetime ->
+                        if name = "'_" || name = "" then None else Some name
+                    | Type | Const -> Some name)
+           in
+           match (gen_args : D.generic_arg list) with
+           | { kind = D.Type self_ty_d } :: rest_args -> (
+               match translate_decoded_ty self_ty_d limpl with
+               | Error _ -> []
+               | Ok self_ty_tr ->
+                   let rest_tes_opt =
+                     List.fold_right
+                       (fun (ga : D.generic_arg) acc ->
+                         match acc with
+                         | None -> None
+                         | Some tes -> (
+                             match ga with
+                             | { kind = D.Type t } -> (
+                                 match translate_decoded_ty t limpl with
+                                 | Ok tr -> Some (tr.vf_ty :: tes)
+                                 | Error _ -> None)
+                             | { kind = D.Lifetime r } ->
+                                 Some (vf_ty_arg_of_region limpl r.id :: tes)
+                             | { kind = D.Const _ } -> None))
+                       rest_args (Some [])
+                   in
+                   match rest_tes_opt with
+                   | None -> []
+                   | Some trait_arg_tes ->
+                       let lhs_idents =
+                         List.fold_left te_free_idents
+                           (te_free_idents [] self_ty_tr.vf_ty)
+                           trait_arg_tes
+                       in
+                       items
+                       |> List.filter_map (fun (it : D.trait_impl_item) ->
+                              match it.assoc_ty with
+                              | D.Nothing -> None
+                              | D.Something rhs_d -> (
+                                  match translate_decoded_ty rhs_d limpl with
+                                  | Error _ -> None
+                                  | Ok rhs_tr ->
+                                      let rhs_idents = te_free_idents [] rhs_tr.vf_ty in
+                                      let rhs_tparams_bound =
+                                        List.for_all
+                                          (fun x ->
+                                            (not (List.mem x tparams)) || List.mem x lhs_idents)
+                                          rhs_idents
+                                      in
+                                      if
+                                        (not rhs_tparams_bound)
+                                        || te_has_unsupported self_ty_tr.vf_ty
+                                        || te_has_unsupported rhs_tr.vf_ty
+                                        || List.exists te_has_unsupported trait_arg_tes
+                                      then None
+                                      else
+                                        let used_tparams =
+                                          List.filter (fun x -> List.mem x lhs_idents) tparams
+                                        in
+                                        Some
+                                          (Ast.TypeProjDef
+                                             ( limpl,
+                                               used_tparams,
+                                               self_ty_tr.vf_ty,
+                                               trait_name,
+                                               trait_arg_tes,
+                                               it.name,
+                                               rhs_tr.vf_ty )))))
+           | _ -> [])
 
   let compute_trait_impl_prototypes (adt_defs : Mir.adt_def_tr list)
       traits_and_body_decls trait_impls =
@@ -8128,6 +8245,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let body_decls = AstAux.sort_decls_lexically body_decls in
       let traits_and_body_decls = traits_decls @ List.map snd body_decls in
       let debug_infos = VF0.DbgInfoRustFe debug_infos in
+      let trait_impl_assoc_type_defs =
+        compute_trait_impl_assoc_type_defs trait_impls
+      in
       let trait_impl_prototypes =
         compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
       in
@@ -8140,6 +8260,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           (modularize_decl module_imports_map)
           (ty_alias_decls @ traits_decls @ trait_impl_prototypes @ adt_decls @ aux_decls
          @ adts_full_bor_content_preds @ adts_proof_obligs)
+        @ trait_impl_assoc_type_defs
         @ ghost_decls
         @ List.map
             (modularize_fn_decl module_imports_map)
