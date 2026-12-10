@@ -1951,6 +1951,8 @@ let rec values_equal (env0: env) (env1: env) (v0: term) (v1: term): bool =
       | Address a1, Address a2 when values_equal env0 env1 a1 a2 -> true
       | _ -> false
       end
+  | Tuple vs0, Tuple vs1 ->
+      List.length vs0 = List.length vs1 && List.for_all2 (values_equal env0 env1) vs0 vs1
   | _, _ -> v0 = v1
 
 let check_place_element_refines_place_element (elem0: place_elem) (elem1: place_elem) =
@@ -2281,6 +2283,11 @@ let check_clause_refines_clause genv0 clause0 genv1 clause1 =
       | Const const0, Const const1 ->
           if decode_const_expr genv0 const0 <> decode_const_expr genv1 const1 then failwith "The two projection clauses have different right-hand side constants"
       end
+  | TypeOutlives to0, TypeOutlives to1 ->
+      if decode_ty genv0 to0.ty <> decode_ty genv1 to1.ty then
+        failwith "The two type outlives clauses have different types";
+      if decode_lifetime genv0 to0.region <> decode_lifetime genv1 to1.region then
+        failwith "The two type outlives clauses have different regions"
   | _ -> failwith "The two clauses have different kinds"
 
 let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
@@ -2298,10 +2305,23 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
   let unsafety1 = body1.unsafety in
   (* We allow private functions to have different unsafety *)
   if visibility0 = Public && unsafety0 = Safe && unsafety1 = Unsafe then failwith "The two functions have different unsafety";
-  let generics0 = List.map decode_generic_param_def body0.impl_block_generics in
-  let generics1 = List.map decode_generic_param_def body1.impl_block_generics in
-  let generics0 = generics0 @ List.map decode_hir_generic_param body0.hir_generics.params in
-  let generics1 = generics1 @ List.map decode_hir_generic_param body1.hir_generics.params in
+  let rec collect_generics bodies dp (b : body) =
+    let own =
+      List.map decode_generic_param_def b.impl_block_generics
+      @ List.map decode_hir_generic_param b.hir_generics.params
+    in
+    if b.def_kind = Closure then
+      match String.rindex_opt dp ':' with
+      | Some idx when idx >= 1 && String.length dp >= idx + 10 && String.sub dp (idx - 1) 11 = "::{closure#" ->
+          let parent_dp = String.sub dp 0 (idx - 1) in
+          (match List.assoc_opt parent_dp bodies with
+           | Some pb -> collect_generics bodies parent_dp pb @ own
+           | None -> own)
+      | _ -> own
+    else own
+  in
+  let generics0 = collect_generics bodies0 def_path body0 in
+  let generics1 = collect_generics bodies1 def_path body1 in
   if List.length generics0 <> List.length generics1 then failwith "The two functions have a different number of generic parameters";
   let lft_params0, generics0 = List.partition (fun (_, kind) -> kind = Lifetime) generics0 in
   let lft_params1, generics1 = List.partition (fun (_, kind) -> kind = Lifetime) generics1 in
@@ -2335,6 +2355,11 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
   let projection_clauses1, clauses1 = List.partition (function Projection _ -> true | _ -> false) clauses1 in
   if List.length projection_clauses0 <> List.length projection_clauses1 then failwith "The two functions have a different number of projection clauses";
   List.iter2 (fun clause0 clause1 -> check_clause_refines_clause root_genv0 clause0 root_genv1 clause1) projection_clauses0 projection_clauses1;
+  let type_outlives_clauses0, clauses0 = List.partition (function TypeOutlives _ -> true | _ -> false) clauses0 in
+  let type_outlives_clauses1, clauses1 = List.partition (function TypeOutlives _ -> true | _ -> false) clauses1 in
+  if List.length type_outlives_clauses0 <> List.length type_outlives_clauses1 then
+    failwith "The two functions have a different number of type outlives clauses";
+  List.iter2 (fun clause0 clause1 -> check_clause_refines_clause root_genv0 clause0 root_genv1 clause1) type_outlives_clauses0 type_outlives_clauses1;
   if clauses0 <> [] || clauses1 <> [] then failwith "Clause kind not supported";
   let inputs0 = body0.inputs in
   let inputs1 = body1.inputs in
