@@ -2977,8 +2977,14 @@ use rustc_span::RemapPathScopeComponents;
                      */
                     PlaceKind::Other
                 }
-                mir::ProjectionElem::Index(_) => {
-                    place_elm_cpn.set_index(());
+                mir::ProjectionElem::Index(local) => {
+                    let mut idx_data_cpn = place_elm_cpn.init_index();
+                    Self::encode_local_decl_id(*local, idx_data_cpn.reborrow().init_local());
+                    let elem_ty = match ty.kind() {
+                        ty::TyKind::Slice(elem) | ty::TyKind::Array(elem, _) => *elem,
+                        _ => ty,
+                    };
+                    Self::encode_ty(enc_ctx.tcx, enc_ctx, elem_ty, idx_data_cpn.init_elem_ty());
                     PlaceKind::Other
                 }
                 mir::ProjectionElem::ConstantIndex{ .. } => {

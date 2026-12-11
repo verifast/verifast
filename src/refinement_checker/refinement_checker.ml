@@ -321,7 +321,7 @@ type term =
 | FnDef of string * gen_arg list
 | ScalarInt of literal_const_expr
 | StaticPtr of string
-| ConstPtr of string (* The bytes the constant pointer points to *)
+| ConstPtr of bool * bool * Stdint.Uint64.t * string (* immutable, shared_ref, offset, bytes *)
 | SliceConstant of ty * string
 | AddressOfNonMutLocal of < > * local_variable_path (* The object serves to ensure two AddressOfNonMutLocal values do not compare equal even if their variable names happen to match. *)
 | FieldTerm of term * int
@@ -335,7 +335,7 @@ let rec string_of_term = function
 | EnumValue (variant, ts) -> Printf.sprintf "EnumValue %s %s" variant (string_of_terms ts)
 | FnDef (fn, genArgs) -> Printf.sprintf "FnDef %s [%s]" fn (String.concat "; " (List.map string_of_gen_arg genArgs))
 | ScalarInt literal -> Printf.sprintf "ScalarInt %s" (string_of_literal_const_expr literal)
-| ConstPtr bytes -> Printf.sprintf "ConstPtr %s" bytes
+| ConstPtr (imm, shr, off, bytes) -> Printf.sprintf "ConstPtr (%b, %b, %s, %s)" imm shr (Stdint.Uint64.to_string off) bytes
 | SliceConstant (ty, bytes) -> Printf.sprintf "SliceConstant %s %s" (string_of_ty ty) bytes
 | Closure ts -> Printf.sprintf "Closure %s" (string_of_terms ts)
 | AddressOfNonMutLocal (_, lv_path) -> Printf.sprintf "AddressOfNonMutLocal %s" (string_of_lv_path lv_path)
@@ -362,7 +362,9 @@ let string_of_local_var_state = function
 
 let eval_mir_const genv mir_const_cpn =
   match mir_const_cpn with
-    Ty mir_ty_const_cpn -> failwith "Using typesystem constant expressions as MIR constant operands is not yet supported"
+    Ty { const = { kind = Value { ty; val_tree = Leaf scalar_int_cpn } }; _ } ->
+    ScalarInt (decode_scalar_int (decode_ty genv ty) scalar_int_cpn)
+  | Ty mir_ty_const_cpn -> failwith "Using typesystem constant expressions as MIR constant operands is not yet supported"
   | Val mir_val_const_cpn ->
     let ty = decode_ty genv mir_val_const_cpn.ty in
     let mir_const_value_cpn = mir_val_const_cpn.const_value in
@@ -377,8 +379,11 @@ let eval_mir_const genv mir_const_cpn =
         match provenance.alloc with
           Function -> failwith "TODO: GlobalAlloc::Function"
         | VTable -> failwith "TODO: GlobalAlloc::VTable"
-        | Static def_id -> StaticPtr def_id
-        | Memory alloc -> ConstPtr alloc.bytes
+        | Static def_id ->
+          assert (offset = Stdint.Uint64.zero);
+          StaticPtr def_id
+        | Memory alloc ->
+          ConstPtr (provenance.immutable, provenance.shared_ref, offset, alloc.bytes)
         | TypeId -> failwith "TODO: GlobalAlloc::TypeId"
       end
     | ZeroSized ->
@@ -1601,6 +1606,7 @@ type command =
 | Field of int (* Pop a value from the top of the operand stack, which is an aggregate value, and push the specified field of the aggregate value *)
 | BoxAsPtr (* Pop a value from the top of the operand stack, which is a Box, and push a pointer to the contents of the Box *)
 | Downcast of int (* Pop a value from the top of the operand stack, which is an enum value, and push the specified variant of the enum value *)
+| IndexElem (* Pop an index and an array/slice value from the operand stack, and push the indexed element *)
 | Constant of const_operand (* Push a constant operand onto the operand stack *)
 | Repeat of ty_const
 | Ref of rvalue_ref_data
@@ -1623,6 +1629,7 @@ let string_of_command c =
   | Field i -> Printf.sprintf "Field %d" i
   | BoxAsPtr -> "BoxAsPtr"
   | Downcast i -> Printf.sprintf "Downcast %d" i
+  | IndexElem -> "IndexElem"
   | Constant {const} -> Printf.sprintf "Constant %s" (string_of_mir_const const)
   | Repeat count -> Printf.sprintf "Repeat <TyConst>"
   | Ref data -> string_of_rvalue_ref_data data
@@ -1637,10 +1644,11 @@ let string_of_command c =
 
 let commands_for_loading_place {local; projection}: command list =
   let proj_cmds =
-    projection |> List.map @@ function
-      (Deref: place_elem) -> (Deref: command)
-    | Field {index} -> Field (Stdint.Uint32.to_int index)
-    | Downcast index -> Downcast (Stdint.Uint32.to_int index)
+    projection |> List.concat_map @@ function
+      (Deref: place_elem) -> [(Deref: command)]
+    | Field {index} -> [Field (Stdint.Uint32.to_int index)]
+    | Downcast index -> [Downcast (Stdint.Uint32.to_int index)]
+    | Index {local} -> [LoadLocal local; IndexElem]
   in
   LoadLocal local::proj_cmds
 
@@ -1953,7 +1961,7 @@ let rec values_equal (env0: env) (env1: env) (v0: term) (v1: term): bool =
       end
   | _, _ -> v0 = v1
 
-let check_place_element_refines_place_element (elem0: place_elem) (elem1: place_elem) =
+let check_place_element_refines_place_element (env0: env) caller0 (env1: env) caller1 (elem0: place_elem) (elem1: place_elem) =
   match elem0, elem1 with
   | Deref, Deref -> ()
   | Field field0, Field field1 ->
@@ -1961,7 +1969,13 @@ let check_place_element_refines_place_element (elem0: place_elem) (elem1: place_
       let fieldIndex1 = field1.index in
       if fieldIndex0 <> fieldIndex1 then failwith "Field indices do not match"
   | BoxAsNonNull _, BoxAsNonNull _ -> ()
-  | Index, Index -> failwith "PlaceElement::Index not supported"
+  | Index idx0, Index idx1 ->
+      let p0 = {lv_caller=caller0; lv_name=idx0.local.name} in
+      let p1 = {lv_caller=caller1; lv_name=idx1.local.name} in
+      begin match List.assoc_opt p0 env0, List.assoc_opt p1 env1 with
+        Some (Value v0), Some (Value v1) when values_equal env0 env1 v0 v1 -> ()
+      | _ -> failwith "Index place elements do not match"
+      end
   | ConstantIndex, ConstantIndex -> failwith "PlaceElement::ConstantIndex not supported"
   | Subslice, Subslice -> failwith "PlaceElement::Subslice not supported"
   | Downcast variant_idx0, Downcast variant_idx1 ->
@@ -1990,7 +2004,7 @@ let check_place_refines_place (env0: env) caller0 place0 (env1: env) caller1 pla
   let placeProjection1 = place1.projection in
   if List.length placeProjection0 <> List.length placeProjection1 then
     failwith "The two place expressions have a different number of projection elements";
-  List.iter2 check_place_element_refines_place_element placeProjection0 placeProjection1;
+  List.iter2 (check_place_element_refines_place_element env0 caller0 env1 caller1) placeProjection0 placeProjection1;
   match placeLocalState0, placeLocalState1 with
     Some (Address a1), Some (Address a2) ->
       if not (values_equal env0 env1 a1 a2) then failwith "The addresses of the two places are not equal";
@@ -2639,6 +2653,11 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Downcast i0, Downcast i1 ->
             let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let v = fresh_symbol () in
+            cont env0 (v::opnds0) env1 (v::opnds1)
+        | IndexElem, IndexElem ->
+            let _idx, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let _base, opnds0, opnds1 = consume_operand opnds0 opnds1 in
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Constant c0, Constant c1 ->
