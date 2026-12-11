@@ -3480,6 +3480,11 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                  (Ast.CallExpr (_, "std::verifast::produce_const_ref", _, _, _, _)
                  | Ast.CallExpr (_, "fn_outcome_result", _, _, [ Ast.LitPat (Ast.CallExpr (_, "std::verifast::produce_const_ref", _, _, _, _)) ], _)) ->
                    Hashtbl.replace const_ref_locals id ()
+               | Ast.Var (_, id), Ast.Var (_, rhs_id) when Hashtbl.mem const_ref_locals rhs_id ->
+                   Hashtbl.replace const_ref_locals id ()
+               | Ast.Var (_, id), Ast.CallExpr (_, "reborrow_ref", _, _, [ Ast.LitPat (Ast.AddressOf (_, Ast.Deref (_, Ast.Var (_, rhs_id)))) ], _)
+                 when Hashtbl.mem const_ref_locals rhs_id ->
+                   Hashtbl.replace const_ref_locals id ()
                | _ -> ());
               let assign_stmt =
                 Ast.ExprStmt
