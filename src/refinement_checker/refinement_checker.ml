@@ -362,7 +362,9 @@ let string_of_local_var_state = function
 
 let eval_mir_const genv mir_const_cpn =
   match mir_const_cpn with
-    Ty mir_ty_const_cpn -> failwith "Using typesystem constant expressions as MIR constant operands is not yet supported"
+    Ty { const = { kind = Value { ty; val_tree = Leaf scalar_int_cpn } }; _ } ->
+    ScalarInt (decode_scalar_int (decode_ty genv ty) scalar_int_cpn)
+  | Ty mir_ty_const_cpn -> failwith "Using typesystem constant expressions as MIR constant operands is not yet supported"
   | Val mir_val_const_cpn ->
     let ty = decode_ty genv mir_val_const_cpn.ty in
     let mir_const_value_cpn = mir_val_const_cpn.const_value in
@@ -1604,6 +1606,7 @@ type command =
 | Field of int (* Pop a value from the top of the operand stack, which is an aggregate value, and push the specified field of the aggregate value *)
 | BoxAsPtr (* Pop a value from the top of the operand stack, which is a Box, and push a pointer to the contents of the Box *)
 | Downcast of int (* Pop a value from the top of the operand stack, which is an enum value, and push the specified variant of the enum value *)
+| IndexElem (* Pop an index and an array/slice value from the operand stack, and push the indexed element *)
 | Constant of const_operand (* Push a constant operand onto the operand stack *)
 | Repeat of ty_const
 | Ref of rvalue_ref_data
@@ -1626,6 +1629,7 @@ let string_of_command c =
   | Field i -> Printf.sprintf "Field %d" i
   | BoxAsPtr -> "BoxAsPtr"
   | Downcast i -> Printf.sprintf "Downcast %d" i
+  | IndexElem -> "IndexElem"
   | Constant {const} -> Printf.sprintf "Constant %s" (string_of_mir_const const)
   | Repeat count -> Printf.sprintf "Repeat <TyConst>"
   | Ref data -> string_of_rvalue_ref_data data
@@ -1640,10 +1644,11 @@ let string_of_command c =
 
 let commands_for_loading_place {local; projection}: command list =
   let proj_cmds =
-    projection |> List.map @@ function
-      (Deref: place_elem) -> (Deref: command)
-    | Field {index} -> Field (Stdint.Uint32.to_int index)
-    | Downcast index -> Downcast (Stdint.Uint32.to_int index)
+    projection |> List.concat_map @@ function
+      (Deref: place_elem) -> [(Deref: command)]
+    | Field {index} -> [Field (Stdint.Uint32.to_int index)]
+    | Downcast index -> [Downcast (Stdint.Uint32.to_int index)]
+    | Index {local} -> [LoadLocal local; IndexElem]
   in
   LoadLocal local::proj_cmds
 
@@ -2648,6 +2653,11 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Downcast i0, Downcast i1 ->
             let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let v = fresh_symbol () in
+            cont env0 (v::opnds0) env1 (v::opnds1)
+        | IndexElem, IndexElem ->
+            let _idx, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            let _base, opnds0, opnds1 = consume_operand opnds0 opnds1 in
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Constant c0, Constant c1 ->

@@ -42,4 +42,7 @@ begin_parallel
   refinement-checker result-map_orig.rs result-map_verified.rs
   refinement-checker result-map_err_orig.rs result-map_err_verified.rs
   refinement-checker override-local-mut_orig.rs override-local-mut_verified.rs
+  refinement-checker place-index_orig.rs place-index_verified.rs
+  !refinement-checker place-index_orig.rs place-index_verified_bad.rs
+  !refinement-checker place-index_orig.rs place-index_verified_bad2.rs
 end_parallel
