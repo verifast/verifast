@@ -2225,8 +2225,14 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           Ok (`TrTypedConstantScalar (Ast.CallExpr (loc, "std::mem::MAX_SLICE_LEN", [ty.Mir.vf_ty], [], [], Static)))
         | _ ->
           let* ty_info = translate_decoded_ty ty loc in
-          let expr = Ast.CallExpr (loc, "std::verifast::unevaluated_constant", [ty_info.vf_ty], [], [], Static) in
-          Ok (`TrTypedConstantScalar (result_of_outcome loc expr))
+          begin match ty_info.vf_ty with
+            Ast.RustRefTypeExpr (_, _, Shared, pointee_ty) ->
+              let expr = Ast.CallExpr (loc, "std::verifast::produce_const_ref", [pointee_ty], [], [], Static) in
+              Ok (`TrTypedConstantScalar (result_of_outcome loc expr))
+          | _ ->
+              let expr = Ast.CallExpr (loc, "std::verifast::unevaluated_constant", [ty_info.vf_ty], [], [], Static) in
+              Ok (`TrTypedConstantScalar (result_of_outcome loc expr))
+          end
         end
       | Undefined _ -> Error (`TrConstantKind "Unknown ConstantKind")
 
@@ -3205,6 +3211,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 in
                 Ok (`TrRvalueAggregate init_stmts_builder))
 
+    let const_ref_locals : (string, unit) Hashtbl.t = Hashtbl.create 4
     let translate_rvalue (rvalue_cpn : RvalueRd.t) (loc : Ast.loc) =
       let open RvalueRd in
       let tr_operand operand =
@@ -3297,7 +3304,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               | _, Mut, MutableRef, true -> "reborrow_ref_mut_implicit"
               | _, Mut, MutableRef, _ -> "reborrow_ref_mut"
               | _, Mut, _, _ -> "create_ref_mut"
-              | _, Shared, SharedRef, true -> "reborrow_ref_implicit"
+              | _, Shared, SharedRef, true ->
+                  let is_const_ref =
+                    match place_expr with
+                    | Ast.Deref (_, Ast.Var (_, id)) -> Hashtbl.mem const_ref_locals id
+                    | _ -> false
+                  in
+                  if is_const_ref then "reborrow_ref" else "reborrow_ref_implicit"
               | _, Shared, SharedRef, _ -> "reborrow_ref"
               | _, Shared, _, _ -> "create_ref"
             in
@@ -3462,6 +3475,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           in
           match rhs_rvalue with
           | `TrRvalueExpr rhs_expr ->
+              (match lhs_place, rhs_expr with
+               | Ast.Var (_, id),
+                 (Ast.CallExpr (_, "std::verifast::produce_const_ref", _, _, _, _)
+                 | Ast.CallExpr (_, "fn_outcome_result", _, _, [ Ast.LitPat (Ast.CallExpr (_, "std::verifast::produce_const_ref", _, _, _, _)) ], _)) ->
+                   Hashtbl.replace const_ref_locals id ()
+               | Ast.Var (_, id), Ast.Var (_, rhs_id) when Hashtbl.mem const_ref_locals rhs_id ->
+                   Hashtbl.replace const_ref_locals id ()
+               | Ast.Var (_, id), Ast.CallExpr (_, "reborrow_ref", _, _, [ Ast.LitPat (Ast.AddressOf (_, Ast.Deref (_, Ast.Var (_, rhs_id)))) ], _)
+                 when Hashtbl.mem const_ref_locals rhs_id ->
+                   Hashtbl.replace const_ref_locals id ()
+               | _ -> ());
               let assign_stmt =
                 Ast.ExprStmt
                   (Ast.AssignExpr
