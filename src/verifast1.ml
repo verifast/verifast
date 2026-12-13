@@ -1991,6 +1991,33 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     @ List.map (fun (cn, (l, _, _, _, _, _, _, tparams)) -> (cn, (l, List.length tparams))) interfmap1
     @ List.map (fun (cn, InterfaceInfo (l, _, _, _, _, tparams)) -> (cn, (l, List.length tparams))) interfmap0
 
+  (* Matches type t, which may contain unconstrained inference variables, against type pat. If the
+     types are equal once those inference variables are bound, returns the bindings, added to the
+     given ones; an inference variable that occurs more than once must be bound to the same type. *)
+  let rec match_inferred_type bindings pat t =
+    match pat, t with
+      _, InferredType (_, {contents = EqConstraint t}) -> match_inferred_type bindings pat t
+    | _, InferredType (_, ({contents = Unconstrained} as r)) ->
+      begin match List.assq_opt r bindings with
+        None -> Some ((r, pat) :: bindings)
+      | Some pat' -> if pat' = pat then Some bindings else None
+      end
+    | StructType (s1, ts1), StructType (s2, ts2) when s1 = s2 -> match_inferred_types bindings ts1 ts2
+    | InductiveType (s1, ts1), InductiveType (s2, ts2) when s1 = s2 -> match_inferred_types bindings ts1 ts2
+    | PtrType t1, PtrType t2 | Slice t1, Slice t2 | ArrayType t1, ArrayType t2 -> match_inferred_type bindings t1 t2
+    | RustRefType (l1, k1, t1), RustRefType (l2, k2, t2) when k1 = k2 -> match_inferred_types bindings [l1; t1] [l2; t2]
+    | StaticArrayType (t1, n1), StaticArrayType (t2, n2) -> match_inferred_types bindings [t1; n1] [t2; n2]
+    | _ -> if pat = t then Some bindings else None
+  and match_inferred_types bindings pats ts =
+    match pats, ts with
+      [], [] -> Some bindings
+    | pat :: pats, t :: ts ->
+      begin match match_inferred_type bindings pat t with
+        Some bindings -> match_inferred_types bindings pats ts
+      | None -> None
+      end
+    | _ -> None
+
   let rec instantiate_type tpenv t =
     if tpenv = [] then t else
     match t with
@@ -2017,7 +2044,24 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         BoundedGhostTypeParam (x, {eqs}) ->
         begin match try_assoc (traitName, traitArgs, assocTypeName) eqs with
           Some t -> t
-        | None -> ProjectionType (t, traitName, traitArgs, assocTypeName)
+        | None ->
+          (* MIR bodies have their lifetimes erased, so the trait arguments of a projection such as
+             <F as FnOnce<(S<'_>,)>>::Output at a call site may contain inference variables. If exactly
+             one bound of the type parameter matches once these are bound, bind them and use that bound. *)
+          let matching_eqs =
+            eqs |> List.filter_map begin fun ((traitName', traitArgs', assocTypeName'), t') ->
+              if traitName' <> traitName || assocTypeName' <> assocTypeName then None else
+              match match_inferred_types [] traitArgs' traitArgs with
+                Some bindings -> Some (bindings, t')
+              | None -> None
+            end
+          in
+          begin match matching_eqs with
+            [(bindings, t')] ->
+            List.iter (fun (r, pat) -> r := EqConstraint pat) bindings;
+            t'
+          | _ -> ProjectionType (t, traitName, traitArgs, assocTypeName)
+          end
         end
       | _ -> ProjectionType (t, traitName, traitArgs, assocTypeName)
       end
