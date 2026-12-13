@@ -6519,6 +6519,8 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     let rust_type_definitely_inhabited_non_zst = function
       | Bool | Int _ | RustChar | Float | Double | LongDouble | PtrType _ -> true
       | StructType (("std::ptr::NonNull" | "std::num::NonZero" | "std::alloc::Layout" | "std::ptr::Alignment"), _) -> true
+      (* Atomic<T> requires T: AtomicPrimitive (bool, integers, raw pointers); none of these is a ZST. *)
+      | StructType ("std::sync::atomic::Atomic", _) -> true
       | _ -> false
     in
     let rec rust_type_definitely_non_zst seen = function
