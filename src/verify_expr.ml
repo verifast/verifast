@@ -1389,6 +1389,8 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       [] -> ()
     | (block, head) :: rest -> match try_assoc x head with None -> mark_if_local rest x | Some(addrtaken, isConstVar) -> addrtaken := true; (if(not (List.mem_assoc x !block)) then block := (x, isConstVar) :: (!block))
   
+  let marking_ghost_code = ref false
+
   let rec expr_mark_addr_taken e locals = 
     match e with
       True _ | False _ | Null _ | Var _ | WVar _ | IntLit _ | WIntLit _ | RealLit _ | StringLit(_, _) | ClassLit(_) -> ()
@@ -1409,7 +1411,7 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | WSelect(_, e, _, _, _, _, _) -> expr_mark_addr_taken e locals
     | ReadArray(_, e1, e2) ->
       begin match dialect, e1 with
-        Some Rust, (Var (_, x) | WVar (_, x, _)) -> mark_if_local locals x
+        Some Rust, (Var (_, x) | WVar (_, x, _)) when not !marking_ghost_code -> mark_if_local locals x
       | _ -> ()
       end;
       (expr_mark_addr_taken e1 locals); (expr_mark_addr_taken e2 locals)
@@ -1507,6 +1509,11 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | WPredExprAsn (_, e, _, _, pats) -> expr_mark_addr_taken e locals; List.iter (fun p -> pat_expr_mark_addr_taken p locals) pats
     | e -> expr_mark_addr_taken e locals
   
+  let ass_mark_addr_taken a locals =
+    let saved = !marking_ghost_code in
+    marking_ghost_code := true;
+    Fun.protect ~finally:(fun () -> marking_ghost_code := saved) (fun () -> ass_mark_addr_taken a locals)
+
   let rec stmt_mark_addr_taken s locals pure cont =
     match s with
       DeclStmt(_, ds) ->
@@ -1527,8 +1534,16 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       cont ((block, locals_wo_lvalue_refs @ mylocals) :: rest)
     | BlockStmt(_, _, ss, _, locals_to_free) -> stmts_mark_addr_taken ss ((locals_to_free, []) :: locals) pure (fun _ -> cont locals)
     | ExprStmt(e) -> expr_mark_addr_taken e locals; cont locals
-    | PureStmt(_, s) ->  stmt_mark_addr_taken s locals true cont
-    | NonpureStmt(_, _, s) -> stmt_mark_addr_taken s locals false cont
+    | PureStmt(_, s) ->
+      let saved = !marking_ghost_code in
+      marking_ghost_code := true;
+      stmt_mark_addr_taken s locals true (fun locals -> marking_ghost_code := saved; cont locals);
+      marking_ghost_code := saved
+    | NonpureStmt(_, _, s) ->
+      let saved = !marking_ghost_code in
+      marking_ghost_code := false;
+      stmt_mark_addr_taken s locals false (fun locals -> marking_ghost_code := saved; cont locals);
+      marking_ghost_code := saved
     | IfStmt(l, e, ss1, ss2) -> 
         expr_mark_addr_taken e locals; 
         stmts_mark_addr_taken ss1 locals pure (fun locals -> stmts_mark_addr_taken ss2 locals pure (fun _ -> ())); cont locals

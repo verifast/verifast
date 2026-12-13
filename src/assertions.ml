@@ -1214,6 +1214,35 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             end
           end
         end $. fun () ->
+        begin fun cont ->
+          match dialect, targs, pats, tps0, tps with
+            Some Rust, [elemTp], pat0::_, tp00::_, tp0::_ when predname_eq g (array_symb (), true) ->
+            let p_opt =
+              match pat0 with
+                TermPat t -> Some t
+              | SrcPat (LitPat e) -> Some (prover_convert_term (eval None env e) tp00 tp0)
+              | _ -> None
+            in
+            begin match p_opt with
+              None -> cont ()
+            | Some p ->
+              match extract begin function
+                  Chunk (g', [arrTp], coef', [p'; v], _) when predname_eq g' (generic_points_to_symb (), true) && definitely_equal p' p ->
+                  begin match unfold_inferred_type arrTp with
+                    StaticArrayType (elemTp', elemCount') when unify elemTp' elemTp -> Some (coef', v, elemTp', elemCount')
+                  | _ -> None
+                  end
+                | _ -> None
+                end h
+              with
+                None -> cont ()
+              | Some ((coef', v, elemTp', elemCount'), h) ->
+                let elems = mk_app (get_pure_func_symb "Array_elems") [typeid_of_core l typeid_env elemTp'; typeid_of_core l typeid_env elemCount'; v] in
+                let count = eval_const_type l typeid_env elemCount' in
+                consume_chunk_core_core (Chunk ((array_symb (), true), [elemTp'], coef', [p; count; elems], None)::h)
+            end
+          | _ -> cont ()
+        end $. fun () ->
         let message =
           Printf.sprintf "No matching heap chunks: %s" (string_of_chunk_asn env g targs coef coefpat pats)
         in
