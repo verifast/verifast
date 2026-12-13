@@ -1,0 +1,40 @@
+// Specs for inherent methods of slice, array and raw slice pointer types.
+// rustc names these methods e.g. `core::slice::<impl [T]>::is_empty` and
+// `core::ptr::const_ptr::<impl *const [T]>::is_empty`.
+
+mod slice {
+    impl<T> [T] {
+        fn is_empty<'a>(self: &'a [T]) -> bool;
+        //@ req true;
+        //@ ens result == (self.len() == 0);
+        //@ on_unwind_ens false;
+    }
+}
+
+mod array {
+    impl<T, N> [T; N] {
+        fn as_slice<'a>(self: &'a [T; N]) -> &'a [T];
+        //@ req true;
+        //@ ens result as *T == self as *T &*& result.len() == int_of_const(typeid(N));
+        //@ on_unwind_ens false;
+    }
+}
+
+mod ptr {
+    mod const_ptr {
+        impl<T> *const [T] {
+            fn is_empty(self: *const [T]) -> bool;
+            //@ req true;
+            //@ ens result == (self.len() == 0);
+            //@ on_unwind_ens false;
+        }
+    }
+    mod mut_ptr {
+        impl<T> *mut [T] {
+            fn is_empty(self: *mut [T]) -> bool;
+            //@ req true;
+            //@ ens result == (self.len() == 0);
+            //@ on_unwind_ens false;
+        }
+    }
+}
