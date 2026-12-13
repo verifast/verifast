@@ -3205,6 +3205,84 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 in
                 Ok (`TrRvalueAggregate init_stmts_builder))
 
+    (* The locals of the current body that only ever hold a shared reference to an immutable local whose
+       type does not need dropping. Creating such a reference is a no-op (see case Ref of translate_rvalue),
+       so there is no ref_initialized chunk for its value, and a shared reborrow of it is a no-op as well.
+       A local qualifies only if every write to it in the body is such an assignment and its address is not
+       taken mutably, so the result does not depend on the order in which the basic blocks are translated. *)
+    let imm_local_ref_locals : (string, unit) Hashtbl.t = Hashtbl.create 4
+
+    let compute_imm_local_ref_locals (local_ids : string list)
+        (bblocks_cpn : BasicBlockRd.t list) =
+      Hashtbl.reset imm_local_ref_locals;
+      let place_local_id place_cpn =
+        translate_local_decl_id (PlaceRd.local_get place_cpn)
+      in
+      let place_has_no_projection place_cpn =
+        match PlaceRd.projection_get_list place_cpn with [] -> true | _ -> false
+      in
+      let place_has_deref place_cpn =
+        PlaceRd.projection_get_list place_cpn
+        |> List.exists (fun elem_cpn ->
+               let open PlaceElementRd in
+               match get elem_cpn with Deref -> true | _ -> false)
+      in
+      let is_shared_ref_to_imm_local rvalue_cpn =
+        let open RvalueRd in
+        match get rvalue_cpn with
+        | Ref ref_data_cpn ->
+            let open RefData in
+            let place_cpn = place_get ref_data_cpn in
+            (match BorrowKind.get (bor_kind_get ref_data_cpn) with
+             | Shared -> true
+             | _ -> false)
+            && place_does_not_need_drop_get ref_data_cpn
+            && (not (PlaceRd.local_is_mutable_get place_cpn))
+            && not (place_has_deref place_cpn)
+        | _ -> false
+      in
+      let assigned = Hashtbl.create 4 in
+      let disqualified = Hashtbl.create 4 in
+      let disqualify place_cpn =
+        Hashtbl.replace disqualified (place_local_id place_cpn) ()
+      in
+      let has_unsupported_terminator = ref false in
+      bblocks_cpn
+      |> List.iter (fun bblock_cpn ->
+             BasicBlockRd.statements_get_list bblock_cpn
+             |> List.iter (fun statement_cpn ->
+                    let open StatementKindRd in
+                    match get (StatementRd.kind_get statement_cpn) with
+                    | Assign assign_data_cpn ->
+                        let lhs_place_cpn = AssignData.lhs_place_get assign_data_cpn in
+                        let rhs_rvalue_cpn = AssignData.rhs_rvalue_get assign_data_cpn in
+                        if place_has_no_projection lhs_place_cpn
+                           && is_shared_ref_to_imm_local rhs_rvalue_cpn
+                        then Hashtbl.replace assigned (place_local_id lhs_place_cpn) ()
+                        else disqualify lhs_place_cpn;
+                        let open RvalueRd in
+                        (match get rhs_rvalue_cpn with
+                         | Ref ref_data_cpn -> (
+                             let open RefData in
+                             match BorrowKind.get (bor_kind_get ref_data_cpn) with
+                             | Shared -> ()
+                             | _ -> disqualify (place_get ref_data_cpn))
+                         | RawPtr raw_ptr_data_cpn ->
+                             disqualify (RawPtrData.place_get raw_ptr_data_cpn)
+                         | _ -> ())
+                    | _ -> ());
+             let open TerminatorKindRd in
+             match get (TerminatorRd.kind_get (BasicBlockRd.terminator_get bblock_cpn)) with
+             | Call fn_call_data_cpn ->
+                 disqualify (FnCallDataRd.destination_get fn_call_data_cpn)
+             | InlineAsm | TailCall | Yield -> has_unsupported_terminator := true
+             | _ -> ());
+      if not !has_unsupported_terminator then
+        local_ids
+        |> List.iter (fun id ->
+               if Hashtbl.mem assigned id && not (Hashtbl.mem disqualified id)
+               then Hashtbl.replace imm_local_ref_locals id ())
+
     let translate_rvalue (rvalue_cpn : RvalueRd.t) (loc : Ast.loc) =
       let open RvalueRd in
       let tr_operand operand =
@@ -3237,10 +3315,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let place_does_not_need_drop = place_does_not_need_drop_get ref_data_cpn in
           let* place_expr, place_is_mutable = translate_place place_cpn loc in
           let (path, line, _), _ = Ast.lexed_loc loc in
+          let is_reborrow_of_imm_local_ref =
+            bor_kind = Shared
+            &&
+            match place_expr with
+            | Ast.Deref (_, Ast.Var (_, id)) -> Hashtbl.mem imm_local_ref_locals id
+            | _ -> false
+          in
           let ignore_ref_creation =
             bor_kind = Mut
             ||
             not place_is_mutable && place_does_not_need_drop
+            ||
+            is_reborrow_of_imm_local_ref
             ||
             (* ignore &mut E for now *)
             if TranslatorArgs.ignore_ref_creation then true
@@ -5206,6 +5293,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               List.map (translate_to_vf_local_decl loc) (ret_place_decl :: local_decls)
             in
             let bblocks_cpn = basic_blocks_get_list body_cpn in
+            compute_imm_local_ref_locals
+              (List.map (fun ({ id } : Mir.local_decl) -> id) local_decls)
+              bblocks_cpn;
             let* bblocks =
               Rocq_writer.rocq_print_big_record_field Args.rocq_writer "basic_blocks" @@ fun () ->
                 Rocq_writer.rocq_print_big_list Args.rocq_writer @@ fun () ->
