@@ -304,12 +304,12 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 if is_dummy_frac_term coef' then
                   coef'
                 else begin
-                  ctxt#assert_term (ctxt#mk_lt real_zero coef);
+                  ctxt#assert_term (ctxt#mk_real_lt real_zero coef);
                   ctxt#mk_real_add coef coef'
                 end
               else
                 if is_dummy_frac_term coef' then begin
-                  ctxt#assert_term (ctxt#mk_lt real_zero coef');
+                  ctxt#assert_term (ctxt#mk_real_lt real_zero coef');
                   ctxt#mk_real_add coef coef'
                 end else
                   ctxt#mk_real_add coef coef'
