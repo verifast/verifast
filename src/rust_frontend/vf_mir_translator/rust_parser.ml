@@ -990,6 +990,8 @@ let rec string_of_type_expr = function
   IdentTypeExpr (_, None, x) -> x
 | ConstructedTypeExpr (_, x, targs) -> Printf.sprintf "%s<%s>" x (String.concat ", " (List.map string_of_type_expr targs))
 | ManifestTypeExpr (_, tp) -> Verifast0.rust_string_of_type tp
+| SliceTypeExpr (_, elemTp) -> Printf.sprintf "[%s]" (string_of_type_expr elemTp)
+| StaticArrayTypeExpr (_, elemTp, size) -> Printf.sprintf "[%s; %s]" (string_of_type_expr elemTp) (string_of_type_expr size)
 | tp -> static_error (type_expr_loc tp) "This form of type is not supported here" None
 
 let own_pred_decls_for_enum l en ctors tparams =
@@ -1019,7 +1021,14 @@ let own_pred_decls_for_enum l en ctors tparams =
 let parse_decls parse_rsspec_file =
 let rec parse_impl_rest l tparams = function%parser
   [
-    parse_type as tp;
+    [%let target = function%parser
+       (* parse_type forgets whether a raw pointer type is *const or *mut, so we parse the pointer prefix here *)
+       [ (lp, Kwd "*");
+         [%let mutability = function%parser [ (_, Kwd "const") ] -> "const" | [ (_, Kwd "mut") ] -> "mut" ];
+         parse_type as tp
+       ] -> `RawPtr (lp, mutability, tp)
+     | [ parse_type as tp ] -> `Type tp
+    ];
     [%let forClause = function%parser
       [ (_, Kwd "for"); parse_type as tp ] -> Some tp
     | [ ] -> None
@@ -1029,14 +1038,19 @@ let rec parse_impl_rest l tparams = function%parser
     (_, Kwd "}")
   ] ->
   let (lx, x, targs) =
-    match tp with
-    | IdentTypeExpr (lx, None, x) -> (lx, x, [])
-    | ManifestTypeExpr (lx, tp) -> (lx, Printf.sprintf "<impl %s>" (Verifast0.rust_string_of_type tp), [])
-    | ConstructedTypeExpr (lx, x, targs) -> (lx, x, targs)
-    | _ -> static_error (type_expr_loc tp) "This form of type is not supported here" None
+    match target with
+    | `RawPtr (lx, mutability, tp) -> (lx, Printf.sprintf "<impl *%s %s>" mutability (string_of_type_expr tp), [])
+    | `Type (IdentTypeExpr (lx, None, x)) -> (lx, x, [])
+    | `Type (ManifestTypeExpr (lx, tp)) -> (lx, Printf.sprintf "<impl %s>" (Verifast0.rust_string_of_type tp), [])
+    | `Type (ConstructedTypeExpr (lx, x, targs)) -> (lx, x, targs)
+    | `Type (SliceTypeExpr (lx, _) | StaticArrayTypeExpr (lx, _, _) as tp) -> (lx, Printf.sprintf "<impl %s>" (string_of_type_expr tp), [])
+    | `Type tp -> static_error (type_expr_loc tp) "This form of type is not supported here" None
   in
   let tpText =
-    if String.index_opt x ':' = None then
+    if String.starts_with ~prefix:"<impl " x then
+      (* E.g. <impl [T]> or <impl *const [T]>, as printed by rustc; the element type may contain '::' *)
+      x
+    else if String.index_opt x ':' = None then
       x ^ (if targs = [] then "" else "::<" ^ String.concat ", " (List.map string_of_type_expr targs) ^ ">")
     else
       Printf.sprintf "<impl %s<%s>>" x (String.concat ", " (List.map string_of_type_expr targs))
