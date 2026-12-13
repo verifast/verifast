@@ -6690,7 +6690,16 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let min, max = limits_of_type tp in
       ctxt#assert_term (ctxt#mk_and (ctxt#mk_le min term) (ctxt#mk_le term max))
     | PtrType _ | RustRefType _ when language <> Java ->
-      ctxt#assert_term (mk_pointer_within_limits term)
+      ctxt#assert_term (mk_pointer_within_limits term);
+      begin match tp with
+        PtrType (Slice _ | Str) | RustRefType (_, _, (Slice _ | Str)) when is_rust ->
+        (* Like the `Int` case above: a non-ghost `*[T]` / `&[T]` / `*str` / `&str` value is a real
+           fat pointer, so its length metadata is a `usize`. *)
+        let len = ctxt#mk_app (fst (ptr_len_symb ())) [term] in
+        let _, usize_max = limits_of_type (Int (Unsigned, PtrRank)) in
+        ctxt#assert_term (ctxt#mk_and (ctxt#mk_le int_zero_term len) (ctxt#mk_le len usize_max))
+      | _ -> ()
+      end
     | _ -> ()
   
   let assert_mk_pointer p pointeeType =
