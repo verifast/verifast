@@ -1794,6 +1794,10 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         produce_array_chunk h env false elemTp addr elems elemCountTerm
       | _, MaybeUninitTerm term ->
         produce_array_chunk h env true elemTp addr term elemCountTerm
+      | _, Term term when dialect = Some Rust ->
+        let array_elems_symb = get_pure_func_symb "Array_elems" in
+        let elems = mk_app array_elems_symb [typeid_of_core l env elemTp; typeid_of_core l env elemCount; term] in
+        produce_array_chunk h env false elemTp addr elems elemCountTerm
       | _ ->
         let elems = get_unique_var_symb "elems" (list_type (if init = Uninitialized then option_type elemTp else elemTp)) in
         begin fun cont ->
@@ -1932,7 +1936,13 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         Some Rust ->
         let pats = [TermPat addr; TermPat (elemCountTerm); dummypat] in
         consume_chunk rules h typeid_env [] [] [] l ((if consumeUninitChunk then array__symb () else array_symb ()), true) [elemTp] real_unit coefpat (Some 2) pats $. fun chunk h _ [_; _; elems] _ _ _ _ ->
-        cont [chunk] h (Some elems)
+        let v =
+          if consumeUninitChunk then elems
+          else
+            let array_of_elems_symb = get_pure_func_symb "Array_of_elems" in
+            mk_app array_of_elems_symb [typeid_of_core l typeid_env elemTp; typeid_of_core l typeid_env elemCount; elems]
+        in
+        cont [chunk] h (Some v)
       | _ ->
       match try_pointee_pred_symb0 elemTp with
         Some (_, _, _, arrayPredSymb, _, _, _, _, _, _, _, uninitArrayPredSymb) ->
