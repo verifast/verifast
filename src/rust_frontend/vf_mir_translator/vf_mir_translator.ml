@@ -7762,11 +7762,27 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                         if name = "'_" || name = "" then None else Some name
                     | Type | Const -> Some name)
            in
+           let has_assoc_ty =
+             List.exists
+               (fun (it : D.trait_impl_item) ->
+                 match it.assoc_ty with D.Nothing -> false | D.Something _ -> true)
+               items
+           in
+           (* Some types (e.g. enums with lifetime arguments, like Cow<'_, [T]>)
+              make the translator raise instead of returning an Error. *)
+           let try_translate_ty t =
+             match translate_decoded_ty t limpl with
+             | Ok tr -> Some tr
+             | Error _ -> None
+             | exception Ast.StaticError _ -> None
+           in
+           if not has_assoc_ty then []
+           else
            match (gen_args : D.generic_arg list) with
            | { kind = D.Type self_ty_d } :: rest_args -> (
-               match translate_decoded_ty self_ty_d limpl with
-               | Error _ -> []
-               | Ok self_ty_tr ->
+               match try_translate_ty self_ty_d with
+               | None -> []
+               | Some self_ty_tr ->
                    let rest_tes_opt =
                      List.fold_right
                        (fun (ga : D.generic_arg) acc ->
@@ -7775,9 +7791,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                          | Some tes -> (
                              match ga with
                              | { kind = D.Type t } -> (
-                                 match translate_decoded_ty t limpl with
-                                 | Ok tr -> Some (tr.vf_ty :: tes)
-                                 | Error _ -> None)
+                                 match try_translate_ty t with
+                                 | Some tr -> Some (tr.vf_ty :: tes)
+                                 | None -> None)
                              | { kind = D.Lifetime r } ->
                                  Some (vf_ty_arg_of_region limpl r.id :: tes)
                              | { kind = D.Const _ } -> None))
@@ -7796,9 +7812,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                               match it.assoc_ty with
                               | D.Nothing -> None
                               | D.Something rhs_d -> (
-                                  match translate_decoded_ty rhs_d limpl with
-                                  | Error _ -> None
-                                  | Ok rhs_tr ->
+                                  match try_translate_ty rhs_d with
+                                  | None -> None
+                                  | Some rhs_tr ->
                                       let rhs_idents = te_free_idents [] rhs_tr.vf_ty in
                                       let rhs_tparams_bound =
                                         List.for_all
