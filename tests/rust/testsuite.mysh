@@ -71,6 +71,7 @@ cd purely_unsafe
   verifast pred_fam.rs
   verifast -ignore_unwind_paths -allow_assume tree3.rs
   verifast generic_structs.rs
+  verifast -ignore_unwind_paths -ignore_ref_creation -extern_spec std=array_index_range_to.rsspec array_index_range_to.rs
   verifast -ignore_ref_creation str.rs
   verifast -ignore_ref_creation -allow_should_fail -allow_dead_code str_chars.rs
   verifast -ignore_unwind_paths -target LP64 -ignore_ref_creation -extern ../unverified/platform httpd.rs

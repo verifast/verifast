@@ -7639,6 +7639,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     | ( RawPtr { ty = ty1; mutability = mut1 },
         RawPtr { ty = ty2; mutability = mut2 } ) ->
         if mut1 = mut2 then match_types env ty1 ty2 else None
+    | Array { elem_ty = elem_ty1; size = size1 }, Array { elem_ty = elem_ty2; size = size2 } ->
+        match_types env elem_ty1 elem_ty2 >>= fun env ->
+        begin match size1.kind with
+        | Param { name } -> (
+            match List.assoc_opt name env.const_env with
+            | None -> Some { env with const_env = (name, size2) :: env.const_env }
+            | Some size1' -> if size1' = size2 then Some env else None)
+        | _ -> if size1 = size2 then Some env else None
+        end
     | _ -> None
 
   and match_type_lists env tys1 tys2 =
@@ -7913,6 +7922,12 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     | Ast.ManifestTypeExpr (_, Int (Signed, FixedWidthRank 3)) -> {kind = Type {kind=Int I64}}
     | Ast.ManifestTypeExpr (_, Int (Signed, FixedWidthRank 4)) -> {kind = Type {kind=Int I128}}
     | Ast.ManifestTypeExpr (_, Int (Signed, PtrRank)) -> {kind = Type {kind=Int ISize}}
+    | Ast.StaticArrayTypeExpr (_, elem_te, Ast.IdentTypeExpr (_, None, n)) when List.mem_assoc n tparams ->
+      begin match generic_arg_of_type_expr tparams elem_te with
+      | { kind = Type elem_ty } ->
+        { kind = Type { kind = Array { elem_ty; size = { kind = Param { name = n; index = Stdint.Uint32.zero } } } } }
+      | _ -> Ast.static_error (Ast.type_expr_loc elem_te) "Array element type expected" None
+      end
     | te -> Ast.static_error (Ast.type_expr_loc te) "This type expression is not supported in function specializations" None
 
   let translate_vf_mir (extern_specs : string list)
@@ -7971,6 +7986,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 |> List.map @@ fun (x, _): D.generic_arg ->
                     if String.starts_with ~prefix:"'" x then
                       { kind = Lifetime { id = List.assoc x env.lifetime_env } }
+                    else if List.mem_assoc x env.const_env then
+                      { kind = Const (List.assoc x env.const_env) }
                     else
                       { kind = Type (List.assoc x env.type_env) }
               in

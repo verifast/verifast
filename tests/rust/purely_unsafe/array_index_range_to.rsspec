@@ -1,0 +1,23 @@
+// Extra specs for crate std used by array_index_range_to.rs. The spec of index_mut in the impl
+// for [T; N] is a function specialization whose self type is an array with a const generic length.
+
+mod ops {
+
+    struct RangeTo<Idx> {
+        end: Idx,
+    }
+
+    trait IndexMut<Idx> {
+        fn index_mut<'a>(self: &'a mut Self, index: Idx) -> *_;
+        //@ req false;
+        //@ ens true;
+    }
+
+    impl<T, N> std::ops::IndexMut<std::ops::RangeTo<usize>> for [T; N] {
+        fn index_mut<'a>(self: &'a mut [T; N], index: std::ops::RangeTo<usize>) -> &'a mut [T];
+        //@ req (self as *T)[..int_of_const(typeid(N))] |-> ?elems &*& 0 <= index.end &*& index.end <= int_of_const(typeid(N));
+        //@ ens (self as *T)[..int_of_const(typeid(N))] |-> elems &*& (result as *T) == (self as *T) &*& result.len() == index.end;
+        //@ on_unwind_ens false;
+    }
+
+}
