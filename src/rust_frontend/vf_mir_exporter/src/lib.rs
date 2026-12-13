@@ -824,7 +824,19 @@ use rustc_span::RemapPathScopeComponents;
                                                     ty::BoundRegionKind::Anon => todo!(),
                                                     ty::BoundRegionKind::Named(
                                                         def_id,
-                                                    ) => self.tcx.item_name(def_id).to_string(),
+                                                    ) => {
+                                                        // Name an elided lifetime the way
+                                                        // encode_region names it in the
+                                                        // inputs and the output.
+                                                        let symbol = self.tcx.item_name(def_id);
+                                                        if symbol.as_str() == "'_" {
+                                                            Self::anonymous_late_bound_lifetime_name(
+                                                                def_id.index.as_usize(),
+                                                            )
+                                                        } else {
+                                                            symbol.to_string()
+                                                        }
+                                                    }
                                                     ty::BoundRegionKind::NamedForPrinting(name) => name.to_string(),
                                                     ty::BoundRegionKind::ClosureEnv => todo!(),
                                                 }
