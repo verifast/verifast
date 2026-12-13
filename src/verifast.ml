@@ -1161,7 +1161,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let tcont _ _ _ h env = tcont sizemap tenv ghostenv h (List.filter (fun (x, _) -> List.mem_assoc x tenv) env) in
       begin match unfold_inferred_type tp with
         InductiveType (i, targs) ->
-        let (tn, targs, Some (_, itparams, ctormap, _, _, _, _, _, _)) = (i, targs, try_assoc' Ghost (pn,ilist) i inductivemap) in
+        (* SOUNDNESS: i is a full name. Looking it up relative to the current module found another type there, if it had the same name, and that type's constructors. *)
+        let (tn, targs, Some (_, itparams, ctormap, _, _, _, _, _, _)) = (i, targs, try_assoc i inductivemap) in
         let (Some tpenv) = zip itparams targs in
         let (cs, cdef) =
           let rec iter cs cdef = function
