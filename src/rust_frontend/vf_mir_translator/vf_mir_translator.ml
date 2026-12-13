@@ -1407,12 +1407,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       in
       Ok (Mir.GenArgConst ty_expr)
 
+  (* rustc names the type parameter of an argument-position `impl Trait` after its bounds,
+     e.g. `impl FnOnce(T) -> T`. Map such names to a valid (uppercase) identifier. *)
+  and sanitize_impl_trait_tparam (name : string) =
+    if String.starts_with ~prefix:"impl " name then
+      "Impl_" ^ Digest.to_hex (Digest.string name)
+    else name
+
   and decode_generic_param (gen_param_cpn : VfMirRd.GenericParamDef.t) =
     let open VfMirRd.GenericParamDef in
     let open VfMirRd.GenericParamDefKind in
     let name = name_get gen_param_cpn in
     match get (kind_get gen_param_cpn) with
-    | Type -> `Type name
+    | Type -> `Type (sanitize_impl_trait_tparam name)
     | Lifetime -> `Lifetime name
     | Const -> failwith "Const generic parameters are not yet supported"
 
@@ -1692,7 +1699,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     | Never -> `Never
     | Tuple substs_cpn -> `Tuple (List.map decode_ty substs_cpn)
     | Alias _ -> `Alias
-    | Param name -> `Param name
+    | Param name -> `Param (sanitize_impl_trait_tparam name)
     | Bound -> `Bound
     | Placeholder -> `Placeholder
     | Infer -> `Infer
@@ -1737,6 +1744,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     | _ -> []
 
   and translate_param_ty (name : string) (loc : Ast.loc) =
+    let name = sanitize_impl_trait_tparam name in
     let open Ast in
     let vf_ty = IdentTypeExpr (loc, None, name) in
     let interp : RustBelt.ty_interp =
@@ -4652,6 +4660,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     match get n_cpn with
     | Plain ident_cpn ->
         let* name, loc = translate_ident ident_cpn in
+        let name = if is_type_param_name then sanitize_impl_trait_tparam name else name in
         if is_type_param_name && not (Verifast0.tparam_is_uppercase name) then
           raise
             (Ast.StaticError
@@ -4694,6 +4703,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let kind_cpn = kind_get p_cpn in
     let kind = translate_generic_param_def_kind kind_cpn in
     let name = name_get p_cpn in
+    let name = if kind = Hir.GenParamType then sanitize_impl_trait_tparam name else name in
     name, kind
 
   let translate_hir_generics (gens_cpn : HirGenericsRd.t) =
@@ -4977,7 +4987,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         let early_bound_generic_param_names =
           generics_get_list body_cpn
           |> List.map @@ fun generic_param ->
-             VfMirRd.GenericParamDef.name_get generic_param
+             sanitize_impl_trait_tparam (VfMirRd.GenericParamDef.name_get generic_param)
         in
         let early_gens, late_gens =
           List.partition
