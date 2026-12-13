@@ -54,6 +54,7 @@ cd purely_unsafe
   end_sequential
   verifast trivialer_reverse.rs
   verifast trivial_reverse.rs
+  verifast impl_trait_params.rs
   verifast simple_reverse.rs
   verifast -ignore_unwind_paths account.rs
   verifast -ignore_unwind_paths account_value.rs
