@@ -2290,6 +2290,9 @@ use rustc_span::RemapPathScopeComponents;
                     }
                     let operand_cpn = cast_data_cpn.reborrow().init_operand();
                     Self::encode_operand(tcx, enc_ctx, operand, operand_cpn);
+                    let operand_ty = operand.ty(&enc_ctx.body().local_decls, tcx);
+                    let operand_ty_cpn = cast_data_cpn.reborrow().init_operand_ty();
+                    Self::encode_ty(tcx, enc_ctx, operand_ty, operand_ty_cpn);
                     let ty_cpn = cast_data_cpn.init_ty();
                     Self::encode_ty(tcx, enc_ctx, *ty, ty_cpn);
                 }

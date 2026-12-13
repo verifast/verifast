@@ -451,7 +451,8 @@ let fns_to_be_inlined: (string * body) list =
                     local_is_mutable=false;
                     kind=Other
                   };
-                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                  operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
                 }
               };
               source_info={span}
@@ -481,7 +482,8 @@ let fns_to_be_inlined: (string * body) list =
                     local_is_mutable=false;
                     kind=Other
                   };
-                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                  operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
                 }
               };
               source_info={span}
@@ -667,7 +669,8 @@ let fns_to_be_inlined: (string * body) list =
                   local_is_mutable=false;
                   kind=Other
                 };
-                ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
               }
             };
             source_info={span}

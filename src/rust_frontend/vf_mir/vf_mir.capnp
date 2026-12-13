@@ -681,6 +681,7 @@ struct Rvalue {
         kind @2: CastKind;
         operand @0: Operand;
         ty @1: Ty;
+        operandTy @3: Ty; # The type of the operand (e.g. `*const [T; N]` in an unsizing coercion to `*const [T]`)
     }
 
     struct AggregateData {
