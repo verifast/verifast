@@ -6385,78 +6385,6 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
              If sync_preds = Some xs, then xs is a list of type parameters such that if any of them are not Sync, then this ADT is not Sync.
              xs may contain duplicates. *)
           let send_preds, sync_preds =
-            (* Computes the map from impl generic params to ADT generic params *)
-            let get_impl_generic_param_map loc trait_impl_cpn =
-              let impl_generics =
-                TraitImplRd.generics_get_list trait_impl_cpn
-                |> List.map decode_generic_param
-              in
-              let impl_generic_type_params =
-                List.filter_map
-                  (function `Type x -> Some x | _ -> None)
-                  impl_generics
-              in
-              let adt_generic_type_params =
-                List.filter_map
-                  (function `Type x -> Some x | _ -> None)
-                  generics
-              in
-              let impl_generic_lifetime_params =
-                List.filter_map
-                  (function `Lifetime x -> Some x | _ -> None)
-                  impl_generics
-              in
-              let adt_generic_lifetime_params =
-                List.filter_map
-                  (function `Lifetime x -> Some x | _ -> None)
-                  generics
-              in
-              let impl_type_param_map =
-                match
-                  Util.zip impl_generic_type_params adt_generic_type_params
-                with
-                | Some bs -> bs
-                | None ->
-                    Ast.static_error loc
-                      "Number of impl generic type parameters does not match \
-                       number of ADT generic type parameters"
-                      None
-              in
-              let impl_lifetime_param_map =
-                match
-                  Util.zip impl_generic_lifetime_params
-                    adt_generic_lifetime_params
-                with
-                | Some bs -> bs
-                | None ->
-                    Ast.static_error loc
-                      "Number of impl generic lifetime parameters does not \
-                       match number of ADT generic lifetime parameters"
-                      None
-              in
-              let [ `Type (`Adt (_, _, self_ty_gen_args)) ] =
-                TraitImplRd.gen_args_get_list trait_impl_cpn
-                |> List.map D.decode_generic_arg
-                |> List.map decode_generic_arg
-              in
-              (match Util.zip impl_generics self_ty_gen_args with
-              | None ->
-                  Ast.static_error loc
-                    "Number of trait self type generic arguments does not \
-                     match impl generic parameter list"
-                    None
-              | Some bs -> (
-                  bs
-                  |> List.iter @@ function
-                     | `Type x, `Type (`Param y) when x = y -> ()
-                     | `Lifetime x, `Lifetime y when x = y -> ()
-                     | _ ->
-                         Ast.static_error loc
-                           "Trait self type generic arguments do not match \
-                            impl generic parameter list"
-                           None));
-              (impl_type_param_map, impl_lifetime_param_map)
-            in
             let check_impl_generics_matches_adt loc trait_impl_cpn =
               let impl_generics =
                 TraitImplRd.generics_get_list trait_impl_cpn
@@ -6510,9 +6438,33 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                         (string_of_clauses clauses))
                      None
             in
+            (* Maps each impl type parameter that appears directly as an argument of the
+               impl's self type to the corresponding ADT type parameter. This also supports
+               impls for a specific instantiation of the ADT, such as
+               `unsafe impl<K: Send> Send for NodeRef<marker::Owned, K> {}`, whose generic
+               parameter list differs from the ADT's. *)
             let get_impl_clauses { loc; trait_impl_cpn } =
-              let impl_type_param_map, impl_lifetime_param_map =
-                get_impl_generic_param_map loc trait_impl_cpn
+              let self_ty_gen_args =
+                match
+                  TraitImplRd.gen_args_get_list trait_impl_cpn
+                  |> List.map D.decode_generic_arg
+                  |> List.map decode_generic_arg
+                with
+                | [ `Type (`Adt (_, _, self_ty_gen_args)) ] -> self_ty_gen_args
+                | _ -> Ast.static_error loc "The self type of this impl is not an ADT" None
+              in
+              let impl_type_param_map =
+                match Util.zip generics self_ty_gen_args with
+                | Some bs ->
+                    bs
+                    |> List.filter_map (function
+                         | `Type adt_p, `Type (`Param impl_p) -> Some (impl_p, adt_p)
+                         | _ -> None)
+                | None ->
+                    Ast.static_error loc
+                      "Number of impl self type generic arguments does not match \
+                       number of ADT generic parameters"
+                      None
               in
               let impl_clauses =
                 TraitImplRd.clauses_get_list trait_impl_cpn
@@ -6521,11 +6473,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               in
               impl_clauses
               |> Util.flatmap (function
-                   | `Trait (trait_name', `Type (`Param x) :: _) ->
-                       [
-                         ( List.assoc x impl_type_param_map,
-                           canonicalize_item_name trait_name' );
-                       ]
+                   | `Trait (trait_name', `Type (`Param x) :: _) -> (
+                       (* A bound on an impl type parameter that is not itself an argument of
+                          the self type is dropped. A shorter list of preds is always valid
+                          (see the comment on send_preds above). *)
+                       match List.assoc_opt x impl_type_param_map with
+                       | Some adt_p -> [ (adt_p, canonicalize_item_name trait_name') ]
+                       | None -> [])
                    | _ -> [])
             in
             let preds_union preds1 preds2 =
