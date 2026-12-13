@@ -1840,11 +1840,34 @@ use rustc_span::RemapPathScopeComponents;
                     Self::encode_ty_fn_def(tcx, enc_ctx, def_id, substs, fn_def_ty_cpn);
                 }
                 ty::TyKind::FnPtr(binder, header) => {
-                    let fn_ptr_ty_cpn = ty_kind_cpn.init_fn_ptr();
+                    let mut fn_ptr_ty_cpn = ty_kind_cpn.init_fn_ptr();
                     let fn_sig = binder
                         .skip_binder();
-                    let output_cpn = fn_ptr_ty_cpn.init_output();
+                    let output_cpn = fn_ptr_ty_cpn.reborrow().init_output();
                     Self::encode_ty(tcx, enc_ctx, fn_sig.output(), output_cpn);
+
+                    // Which region of the binder (or of an enclosing or nested one) each region in the signature is
+                    struct BoundRegions(Vec<String>);
+                    impl<'tcx> ty::TypeVisitor<TyCtxt<'tcx>> for BoundRegions {
+                        fn visit_region(&mut self, region: ty::Region<'tcx>) {
+                            self.0.push(match region.kind() {
+                                ty::RegionKind::ReBound(index, bound_region) => format!("{:?}.{}", index, bound_region.var.as_usize()),
+                                _ => "_".to_string(),
+                            });
+                        }
+                    }
+                    let mut bound_regions = BoundRegions(Vec::new());
+                    ty::TypeVisitable::visit_with(binder, &mut bound_regions);
+                    let mut bound_regions_cpn = fn_ptr_ty_cpn.reborrow().init_bound_regions(bound_regions.0.len());
+                    for (i, region) in bound_regions.0.iter().enumerate() {
+                        bound_regions_cpn.set(i, region);
+                    }
+                    fn_ptr_ty_cpn.set_header(&format!("{:?}", header));
+                    let tys = ty::fold_regions(tcx, fn_sig.inputs_and_output, |_, _| tcx.lifetimes.re_erased);
+                    let mut tys_cpn = fn_ptr_ty_cpn.init_erased_inputs_and_output(tys.len());
+                    for (i, ty) in tys.iter().enumerate() {
+                        Self::encode_ty(tcx, enc_ctx, ty, tys_cpn.reborrow().get(i));
+                    }
                 }
                 ty::TyKind::Dynamic(preds, region) => {
                     let mut dynamic_ty_cpn = ty_kind_cpn.init_dynamic();
@@ -2290,6 +2313,9 @@ use rustc_span::RemapPathScopeComponents;
                     }
                     let operand_cpn = cast_data_cpn.reborrow().init_operand();
                     Self::encode_operand(tcx, enc_ctx, operand, operand_cpn);
+                    let operand_ty = operand.ty(&enc_ctx.body().local_decls, tcx);
+                    let operand_ty_cpn = cast_data_cpn.reborrow().init_operand_ty();
+                    Self::encode_ty(tcx, enc_ctx, operand_ty, operand_ty_cpn);
                     let ty_cpn = cast_data_cpn.init_ty();
                     Self::encode_ty(tcx, enc_ctx, *ty, ty_cpn);
                 }

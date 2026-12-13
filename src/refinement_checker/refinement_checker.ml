@@ -112,10 +112,10 @@ and ty =
 | Char
 | Float of float_ty
 | Adt of string * adt_kind * gen_arg list
-| RawPtr of ty
+| RawPtr of ty * mutability
 | Ref of region * ty * mutability
 | FnDef of string * gen_arg list
-| FnPtr of ty_kind_fn_ptr_ty
+| FnPtr of string (* header *) * ty list (* inputs and output, with erased regions *) * string list (* the region each region in it is bound to *)
 | Closure of string * gen_arg list
 | Never
 | Tuple of ty list
@@ -124,6 +124,7 @@ and ty =
 | Array of ty * const_expr
 | Slice of ty
 | Dyn of string (* trait def id *) (* `dyn T` *)
+| AliasProjection of string * gen_arg list (* `<T as Trait<A>>::Assoc<B>`: the associated type's def id, and T, A, B *)
 and gen_arg =
   Lifetime of region
 | Type of ty
@@ -157,10 +158,11 @@ let rec string_of_ty = function
 | UInt PtrWidth -> "UInt PtrWidth"
 | Char -> "Char"
 | Adt (name, kind, args) -> Printf.sprintf "Adt %s %s" name (String.concat "; " (List.map string_of_gen_arg args))
-| RawPtr ty -> Printf.sprintf "RawPtr %s" (string_of_ty ty)
+| Float _ -> "Float"
+| RawPtr (ty, mutability) -> Printf.sprintf "RawPtr %s %s" (string_of_ty ty) (string_of_mutability mutability)
 | Ref (region, ty, mutability) -> Printf.sprintf "Ref %s %s %s" (string_of_region region) (string_of_ty ty) (string_of_mutability mutability)
 | FnDef (id, args) -> Printf.sprintf "FnDef %s %s" id (String.concat "; " (List.map string_of_gen_arg args))
-| FnPtr _ -> "FnPtr <info elided>"
+| FnPtr (header, tys, regions) -> Printf.sprintf "FnPtr %s [%s] [%s]" header (String.concat "; " (List.map string_of_ty tys)) (String.concat "; " regions)
 | Closure (id, args) -> Printf.sprintf "Closure %s %s" id (String.concat "; " (List.map string_of_gen_arg args))
 | Never -> "Never"
 | Tuple tys -> Printf.sprintf "Tuple [%s]" (String.concat "; " (List.map string_of_ty tys))
@@ -169,6 +171,7 @@ let rec string_of_ty = function
 | Array (ty, size) -> Printf.sprintf "Array %s %s" (string_of_ty ty) (string_of_const_expr size)
 | Slice ty -> Printf.sprintf "Slice %s" (string_of_ty ty)
 | Dyn trait_def_id -> Printf.sprintf "Dyn %s" trait_def_id
+| AliasProjection (id, args) -> Printf.sprintf "AliasProjection %s %s" id (String.concat "; " (List.map string_of_gen_arg args))
 and string_of_gen_arg = function
   Lifetime region -> Printf.sprintf "Lifetime %s" (string_of_region region)
 | Type ty -> Printf.sprintf "Type %s" (string_of_ty ty)
@@ -246,7 +249,7 @@ let rec decode_ty (genv: generic_env) (ty_cpn: Vf_mir_decoder.ty) =
     let args = List.map (decode_gen_arg genv) adt_ty_cpn.substs in
     Adt (name, kind, args)
   | Foreign -> failwith "TODO: Foreign"
-  | RawPtr raw_ptr_ty_cpn -> RawPtr (decode_ty genv raw_ptr_ty_cpn.ty)
+  | RawPtr raw_ptr_ty_cpn -> RawPtr (decode_ty genv raw_ptr_ty_cpn.ty, raw_ptr_ty_cpn.mutability)
   | Ref ref_ty_cpn ->
     let region = decode_lifetime genv ref_ty_cpn.region in
     let ty = ref_ty_cpn.ty in
@@ -256,7 +259,7 @@ let rec decode_ty (genv: generic_env) (ty_cpn: Vf_mir_decoder.ty) =
     let id = fn_def_ty_cpn.id.name in
     let args = List.map (decode_gen_arg genv) fn_def_ty_cpn.substs in
     FnDef (id, args)
-  | FnPtr info -> FnPtr info (* FIXME: The MIR exporter throws away some FnPtr info unsoundly *)
+  | FnPtr {header; erased_inputs_and_output; bound_regions} -> FnPtr (header, List.map (decode_ty genv) erased_inputs_and_output, bound_regions)
   | Dynamic {is_just_trait; trait_def_id} ->
     if is_just_trait then
       Dyn trait_def_id
@@ -271,7 +274,11 @@ let rec decode_ty (genv: generic_env) (ty_cpn: Vf_mir_decoder.ty) =
   | CoroutineWitness -> failwith "TODO: CoroutineWitness"
   | Never -> Never
   | Tuple tys -> Tuple (List.map (decode_ty genv) tys)
-  | Alias _ -> failwith "TODO: Alias"
+  | Alias {kind=Projection; def_id; args} ->
+    (* rustc normalizes the projections it can, so this one depends on a type parameter. Projections are compared
+       structurally: the same associated type of the same trait reference is the same type. *)
+    AliasProjection (def_id, List.map (decode_gen_arg genv) args)
+  | Alias _ -> failwith "TODO: Alias (other than a projection)"
   | Param param -> (try List.assoc param genv.types with Not_found -> failwith ("No such type parameter: " ^ param))
   | Bound -> failwith "TODO: Bound"
   | Placeholder -> failwith "TODO: Placeholder"
@@ -312,16 +319,21 @@ type local_variable_path = {lv_caller: call_path; lv_name: string}
 
 let string_of_lv_path {lv_caller; lv_name} = Printf.sprintf "%s%s" (string_of_call_path lv_caller) lv_name
 
+(* Invariant: if a term of the original program equals a term of the verified program, the two values have the same type
+   (under the correspondence between the generic params of the two functions), up to the kind of a pointer: `&T`, `&mut T`,
+   `*const T` and `*mut T` can share a term, because `&*p` and `&raw const *p` evaluate to p. So a term includes its type
+   unless the type follows from the rest of the term, and a Symbol is only shared if the types of the two values are the same.
+   Where the behavior of the program depends on the kind of pointer or on the type of a local, the types are compared. *)
 type term =
   Symbol of int
 | Tuple of term list
-| StructValue of term list
-| EnumValue of string * term list
-| Closure of term list
+| StructValue of ty * term list
+| EnumValue of ty * string * term list
+| Closure of string * gen_arg list * term list (* The closure's def path and generic args. The bodies of two closures with the same def path are checked against each other, like those of functions. *)
 | FnDef of string * gen_arg list
 | ScalarInt of literal_const_expr
 | StaticPtr of string
-| ConstPtr of string (* The bytes the constant pointer points to *)
+| ConstPtr of ty * string (* The type of the constant pointer and the bytes it points to *)
 | SliceConstant of ty * string
 | AddressOfNonMutLocal of < > * local_variable_path (* The object serves to ensure two AddressOfNonMutLocal values do not compare equal even if their variable names happen to match. *)
 | FieldTerm of term * int
@@ -331,13 +343,14 @@ type term =
 let rec string_of_term = function
   Symbol id -> Printf.sprintf "Symbol %d" id
 | Tuple ts -> Printf.sprintf "Tuple %s" (string_of_terms ts)
-| StructValue ts -> Printf.sprintf "StructValue %s" (string_of_terms ts)
-| EnumValue (variant, ts) -> Printf.sprintf "EnumValue %s %s" variant (string_of_terms ts)
+| StructValue (ty, ts) -> Printf.sprintf "StructValue (%s) %s" (string_of_ty ty) (string_of_terms ts)
+| EnumValue (ty, variant, ts) -> Printf.sprintf "EnumValue (%s) %s %s" (string_of_ty ty) variant (string_of_terms ts)
 | FnDef (fn, genArgs) -> Printf.sprintf "FnDef %s [%s]" fn (String.concat "; " (List.map string_of_gen_arg genArgs))
 | ScalarInt literal -> Printf.sprintf "ScalarInt %s" (string_of_literal_const_expr literal)
-| ConstPtr bytes -> Printf.sprintf "ConstPtr %s" bytes
+| ConstPtr (ty, bytes) -> Printf.sprintf "ConstPtr (%s) %s" (string_of_ty ty) bytes
+| StaticPtr def_id -> Printf.sprintf "StaticPtr %s" def_id
 | SliceConstant (ty, bytes) -> Printf.sprintf "SliceConstant %s %s" (string_of_ty ty) bytes
-| Closure ts -> Printf.sprintf "Closure %s" (string_of_terms ts)
+| Closure (id, args, ts) -> Printf.sprintf "Closure %s [%s] %s" id (String.concat "; " (List.map string_of_gen_arg args)) (string_of_terms ts)
 | AddressOfNonMutLocal (_, lv_path) -> Printf.sprintf "AddressOfNonMutLocal %s" (string_of_lv_path lv_path)
 | FieldTerm (term, i) -> Printf.sprintf "FieldTerm %s %d" (string_of_term term) i
 | UnevaluatedConstTerm (def, args) -> Printf.sprintf "UnevaluatedConstTerm %s::<%s>" def (String.concat ", " (List.map string_of_gen_arg args))
@@ -360,6 +373,12 @@ let string_of_local_var_state = function
   Value v -> Printf.sprintf "Value %s" (string_of_term v)
 | Address v -> Printf.sprintf "Address %s" (string_of_term v)
 
+let canonicalize_item_name name =
+  if String.starts_with ~prefix:"core::" name then
+    "std::" ^ String.sub name 6 (String.length name - 6)
+  else
+    name
+
 let eval_mir_const genv mir_const_cpn =
   match mir_const_cpn with
     Ty mir_ty_const_cpn -> failwith "Using typesystem constant expressions as MIR constant operands is not yet supported"
@@ -378,13 +397,13 @@ let eval_mir_const genv mir_const_cpn =
           Function -> failwith "TODO: GlobalAlloc::Function"
         | VTable -> failwith "TODO: GlobalAlloc::VTable"
         | Static def_id -> StaticPtr def_id
-        | Memory alloc -> ConstPtr alloc.bytes
+        | Memory alloc -> ConstPtr (ty, alloc.bytes)
         | TypeId -> failwith "TODO: GlobalAlloc::TypeId"
       end
     | ZeroSized ->
       begin match ty with
         Tuple [] -> Tuple []
-      | Adt (_, Struct, _) -> StructValue [] (* E.g. a unit struct such as `Global`; must match Aggregate evaluation *)
+      | Adt (name, Struct, args) -> StructValue (Adt (canonicalize_item_name name, Struct, args), []) (* E.g. a unit struct such as `Global`; must match Aggregate evaluation *)
       | FnDef (fn, genArgs) ->
         let fn =
           if String.starts_with ~prefix:"core::" fn then
@@ -451,7 +470,8 @@ let fns_to_be_inlined: (string * body) list =
                     local_is_mutable=false;
                     kind=Other
                   };
-                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                  operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
                 }
               };
               source_info={span}
@@ -481,7 +501,8 @@ let fns_to_be_inlined: (string * body) list =
                     local_is_mutable=false;
                     kind=Other
                   };
-                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                  ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                  operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
                 }
               };
               source_info={span}
@@ -667,7 +688,8 @@ let fns_to_be_inlined: (string * body) list =
                   local_is_mutable=false;
                   kind=Other
                 };
-                ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}}
+                ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}};
+                operand_ty={kind=RawPtr {mutability=Not; ty={kind=Param "T"}}} (* not used by the checker *)
               }
             };
             source_info={span}
@@ -1605,7 +1627,7 @@ type command =
 | Repeat of ty_const
 | Ref of rvalue_ref_data
 | RawPtr of rvalue_raw_ptr_data
-| Cast of Vf_mir_decoder.ty (* Pop a value from the top of the operand stack, cast it to the specified type, and push the result *)
+| Cast of cast_kind * Vf_mir_decoder.ty * Vf_mir_decoder.ty (* Pop a value of the first type from the top of the operand stack, cast it to the second type, and push the result *)
 | BinaryOp of rvalue_binary_op_data_bin_op (* Pop two values from the top of the operand stack, apply the specified binary operator to them, and push the result *)
 | RuntimeChecks of runtime_checks (* Push the specified runtime checks settings onto the operand stack *)
 | UnaryOp of rvalue_unary_op_data_un_op (* Pop a value from the top of the operand stack, apply the specified unary operator to it, and push the result *)
@@ -1627,7 +1649,7 @@ let string_of_command c =
   | Repeat count -> Printf.sprintf "Repeat <TyConst>"
   | Ref data -> string_of_rvalue_ref_data data
   | RawPtr {place} -> Printf.sprintf "RawPtr %s" (string_of_place place)
-  | Cast ty -> Printf.sprintf "Cast %s" (string_of_ty ty)
+  | Cast (_, operand_ty, ty) -> Printf.sprintf "Cast %s to %s" (string_of_ty operand_ty) (string_of_ty ty)
   | BinaryOp operator -> Printf.sprintf "BinaryOp %s" (string_of_bin_op operator)
   | RuntimeChecks checks -> Printf.sprintf "RuntimeChecks"
   | Aggregate (aggregate_kind, n) -> Printf.sprintf "Aggregate %s %d" (string_of_aggregate_kind aggregate_kind) n
@@ -1656,7 +1678,7 @@ let commands_of_rvalue = function
 | ThreadLocalRef -> failwith "TODO: ThreadLocalRef"
 | RawPtr rvalue_raw_ptr_data -> [RawPtr rvalue_raw_ptr_data]
 | Cast {operand=Copy {local; projection=[BoxAsNonNull _]}} -> [LoadLocal local; BoxAsPtr]
-| Cast {operand; ty} -> commands_of_operand operand @ [Cast ty]
+| Cast {kind; operand; operand_ty; ty} -> commands_of_operand operand @ [Cast (kind, operand_ty, ty)]
 | BinaryOp {operator; operandl; operandr} -> commands_of_operand operandl @ commands_of_operand operandr @ [BinaryOp operator]
 | UnaryOp {operator; operand} -> commands_of_operand operand @ [UnaryOp operator]
 | Aggregate {aggregate_kind; operands} -> List.concat_map commands_of_operand operands @ [Aggregate (aggregate_kind, List.length operands)]
@@ -1706,13 +1728,20 @@ let rec basic_block_info_of genv bbs predecessors bb_idx: basic_block_info =
     method caller = None
   end
 
-let canonicalize_item_name name =
-  if String.starts_with ~prefix:"core::" name then
-    "std::" ^ String.sub name 6 (String.length name - 6)
-  else
-    name
+(* The types of the locals of the function being checked and of the functions inlined into it. (Lazy because not all types are supported.) *)
+type local_tys = (local_variable_path, ty Lazy.t) Hashtbl.t
 
-let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (ss_i: command list) =
+let register_local_tys (local_tys: local_tys) caller genv (locals: local_decl list) =
+  locals |> List.iter @@ fun ({id={name}; ty}: local_decl) ->
+    Hashtbl.replace local_tys {lv_caller=caller; lv_name=name} (lazy (decode_ty genv ty))
+
+let check_local_tys_match (local_tys0: local_tys) x0 (local_tys1: local_tys) x1 =
+  let ty0 = Lazy.force (Hashtbl.find local_tys0 x0) in
+  let ty1 = Lazy.force (Hashtbl.find local_tys1 x1) in
+  if ty0 <> ty1 then
+    failwith (Printf.sprintf "The types of the locals %s and %s do not match: %s versus %s" (string_of_lv_path x0) (string_of_lv_path x1) (string_of_ty ty0) (string_of_ty ty1))
+
+let rec process_commands bodies (local_tys: local_tys) (env: env) opnds (i_bb: basic_block_info) i_s (ss_i: command list) =
   let load_from_lv_path: 'r. local_variable_path -> (string -> 'r) -> (term -> 'r) -> 'r = fun localPath fallback cont ->
     begin match List.assoc localPath env with
       Value v -> cont v
@@ -1738,7 +1767,7 @@ let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (s
       | [Field {index}] ->
         load_from_local place.local fallback @@ fun v ->
         begin match v with
-          Closure vs -> cont (List.nth vs (Stdint.Uint32.to_int index))
+          Closure (_, _, vs) -> cont (List.nth vs (Stdint.Uint32.to_int index))
         | _ -> fallback "Field projections"
         end
       | _ -> fallback "Place projections"
@@ -1780,6 +1809,7 @@ let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (s
     if !verbosity >= verbosity_call then Printf.printf "Entering inlined call of %s with genv=%s\n" funcName (string_of_genv genv);
     let bbs = Array.of_list body.basic_blocks in
     let locals = Array.of_list body.local_decls in
+    register_local_tys local_tys caller genv body.local_decls;
     let env = List.mapi (fun i v -> let x = local_name locals (i + 1) in {lv_caller=caller; lv_name=x}, Value v) args @ env in
     let caller_info =
       match target with
@@ -1801,7 +1831,7 @@ let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (s
       method caller = caller_info
     end in
     let bb0 = bb_info_of [] 0 in
-    process_commands bodies env [] bb0 0 bb0#commands (* TODO: deal with unwind_action *)
+    process_commands bodies local_tys env [] bb0 0 bb0#commands (* TODO: deal with unwind_action *)
   in
   let inline_call funcName substs call (body: body) =
     inline_call0 funcName body.generics substs call body
@@ -1846,19 +1876,19 @@ let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (s
             Some (Address _) -> failwith "Locals whose address is taken are not yet supported as return value destinations of inlined calls"
           | _ ->
             let env = update_env destinationLocalPath (Value v) env in
-            process_commands bodies env [] destinationBb 0 (List.concat_map commands_of_statement destinationBb#statements)
+            process_commands bodies local_tys env [] destinationBb 0 (List.concat_map commands_of_statement destinationBb#statements)
           end
       | Address _ -> failwith "The scenario where the result variable's address is taken is not yet supported for inlined calls"
       end
     | Goto {index} when not (List.mem (Stdint.Uint32.to_int index) i_bb#predecessors) -> (* Non-looping jump *)
       assert (opnds = []);
       let i_bb = i_bb#sibling (Stdint.Uint32.to_int index) in
-      process_commands bodies env [] i_bb 0 i_bb#commands
+      process_commands bodies local_tys env [] i_bb 0 i_bb#commands
     | _ -> done_ ()
     end
   | s::ss_i_plus_1 ->
     let cont env opnds =
-      process_commands bodies env opnds i_bb (i_s + 1) ss_i_plus_1
+      process_commands bodies local_tys env opnds i_bb (i_s + 1) ss_i_plus_1
     in
     match s with
       Store lhsPlace ->
@@ -1892,24 +1922,24 @@ let rec process_commands bodies (env: env) opnds (i_bb: basic_block_info) i_s (s
     | Field index ->
       let v::opnds = opnds in
       begin match v with
-        StructValue vs -> cont env (List.nth vs index::opnds)
-      | EnumValue (variant_id, vs) -> cont env (List.nth vs index::opnds)
+        StructValue (_, vs) -> cont env (List.nth vs index::opnds)
+      | EnumValue (_, variant_id, vs) -> cont env (List.nth vs index::opnds)
       | Tuple vs -> cont env (List.nth vs index::opnds)
-      | Closure vs -> cont env (List.nth vs index::opnds)
+      | Closure (_, _, vs) -> cont env (List.nth vs index::opnds)
       | _ -> cont env (FieldTerm (v, index)::opnds)
       end
-    | Aggregate (Adt {adt_kind=StructKind; adt_id={name}}, n) ->
+    | Aggregate (Adt {adt_kind=StructKind; adt_id={name}; gen_args}, n) ->
       let vs, opnds = popn n opnds in
-      cont env (StructValue vs::opnds)
-    | Aggregate (Adt {adt_kind=EnumKind; variant_id; adt_id={name}}, n) ->
+      cont env (StructValue (Adt (canonicalize_item_name name, Struct, List.map (decode_gen_arg i_bb#genv) gen_args), vs)::opnds)
+    | Aggregate (Adt {adt_kind=EnumKind; variant_id; adt_id={name}; gen_args}, n) ->
       let vs, opnds = popn n opnds in
-      cont env (EnumValue (variant_id, vs)::opnds)
+      cont env (EnumValue (Adt (canonicalize_item_name name, Enum, List.map (decode_gen_arg i_bb#genv) gen_args), variant_id, vs)::opnds)
     | Aggregate (Tuple, n) ->
       let vs, opnds = popn n opnds in
       cont env (Tuple vs::opnds)
-    | Aggregate (Closure _, n) ->
+    | Aggregate (Closure {closure_id; gen_args}, n) ->
       let vs, opnds = popn n opnds in
-      cont env (Closure vs::opnds)
+      cont env (Closure (canonicalize_def_path closure_id, List.map (decode_gen_arg i_bb#genv) gen_args, vs)::opnds)
     | RawPtr raw_ptr_data ->
       begin match raw_ptr_data.place.projection with
         [Deref] ->
@@ -2099,6 +2129,8 @@ let check_rvalue_refines_rvalue genv0 env0 span0 caller0 rhsRvalue0 genv1 env1 s
 | RawPtr raw_ptr_data_cpn0, RawPtr raw_ptr_data_cpn1 -> failwith "Rvalue::RawPtr not supported"
 | Cast cast_data_cpn0, Cast cast_data_cpn1 ->
   check_operand_refines_operand 0 genv0 env0 span0 caller0 cast_data_cpn0.operand genv1 env1 span1 caller1 cast_data_cpn1.operand;
+  if cast_data_cpn0.kind <> cast_data_cpn1.kind then failwith "Rvalue::Cast: cast kinds do not match";
+  if decode_ty genv0 cast_data_cpn0.operand_ty <> decode_ty genv1 cast_data_cpn1.operand_ty then failwith "Rvalue::Cast: operand types do not match";
   if decode_ty genv0 cast_data_cpn0.ty <> decode_ty genv1 cast_data_cpn1.ty then failwith "Rvalue::Cast: types do not match"
 | BinaryOp binary_op_data_cpn0, BinaryOp binary_op_data_cpn1 ->
   let op0 = binary_op_data_cpn0.operator in
@@ -2343,6 +2375,17 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
   if inputs0 <> inputs1 then failwith "The two functions have different input types";
   let locals0 = Array.of_list body0.local_decls in
   let locals1 = Array.of_list body1.local_decls in
+  (* If the output types are written in the same way, with generic params of the same names, they are the same. This
+     also covers types decode_ty does not support, such as `impl Trait`. *)
+  if not (body0.output = body1.output && lft_params0 = lft_params1 && generics0 = generics1)
+     && decode_ty root_genv0 body0.output <> decode_ty root_genv1 body1.output then
+    failwith "The two functions have different output types";
+  let local_tys0: local_tys = Hashtbl.create 100 in
+  let local_tys1: local_tys = Hashtbl.create 100 in
+  register_local_tys local_tys0 None root_genv0 body0.local_decls;
+  register_local_tys local_tys1 None root_genv1 body1.local_decls;
+  (* The type of the returned value, also if the output type is `impl Trait` *)
+  check_local_tys_match local_tys0 {lv_caller=None; lv_name=local_name locals0 0} local_tys1 {lv_caller=None; lv_name=local_name locals1 0};
   let inputs = List.map (fun _ -> fresh_symbol ()) inputs0 in
   let rec check_body_refines_body_core address_taken =
     let env0 = List.mapi (fun i v -> let x = {lv_caller=None; lv_name=local_name locals0 (i + 1)} in if List.mem_assoc x address_taken then [] else [x, Value v]) inputs |> List.flatten in
@@ -2551,6 +2594,7 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
             match check_place_refines_place env0 caller0 drop_data0.place env1 caller1 drop_data1.place with
               Local x0, Local x1 ->
               if List.assoc x0 env0 <> List.assoc x1 env1 then error "The two drop terminators drop different values";
+              check_local_tys_match local_tys0 x0 local_tys1 x1; (* The type determines the drop glue *)
               List.remove_assoc x0 env0, List.remove_assoc x1 env1
             | Nonlocal, Nonlocal -> env0, env1
           in
@@ -2638,6 +2682,7 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
         | Downcast i0, Downcast i1 ->
+            if i0 <> i1 then error "Downcast: The variant indices do not match";
             let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
             let v = fresh_symbol () in
             cont env0 (v::opnds0) env1 (v::opnds1)
@@ -2656,8 +2701,16 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
               cont env0 (v::opnds0) env1 (v::opnds1)
             end
         | RawPtr raw_ptr_data_cpn0, RawPtr raw_ptr_data_cpn1 -> error "RawPtr: not yet supported"
-        | Cast ty0, Cast ty1 ->
+        | Cast (kind0, operand_ty0, ty0), Cast (kind1, operand_ty1, ty1) ->
             let v, opnds0, opnds1 = consume_operand opnds0 opnds1 in
+            (* E.g. `x as f32` versus `transmute::<u32, f32>(x)` *)
+            if kind0 <> kind1 then error "Cast: The kinds of cast do not match";
+            (* The result can depend on the operand's type in a way the target type does not show: which vtable (unsizing),
+               which closure (coercion to a function pointer), which layout (transmute), sign extension. *)
+            let operand_ty0 = decode_ty i_bb0#genv operand_ty0 in
+            let operand_ty1 = decode_ty i_bb1#genv operand_ty1 in
+            if operand_ty0 <> operand_ty1 then
+              error (Printf.sprintf "Cast: The operand types do not match: %s versus %s" (string_of_ty operand_ty0) (string_of_ty operand_ty1));
             if decode_ty i_bb0#genv ty0 <> decode_ty i_bb1#genv ty1 then
               error "Cast: The types do not match";
             let v = fresh_symbol () in
@@ -2724,12 +2777,14 @@ let check_body_refines_body bodies0 bodies1 def_path body0 body1 =
         error (Printf.sprintf "In function %s, cannot prove that the terminator of basic block %s in the original version refines statement %d of basic block %s in the verified version\nTerminator: %s\n%s" def_path i_bb0#to_string i_s1 i_bb1#to_string t0 bb1)
       | _ -> check_command_refines_command ()
     and check_codepos_refines_codepos env0 opnds0 i_bb0 i_s0 ss_i0 env1 opnds1 i_bb1 i_s1 ss_i1 =
-      let (env0, opnds0, i_bb0, i_s0, ss_i0) = process_commands bodies0 env0 opnds0 i_bb0 i_s0 ss_i0 in
-      let (env1, opnds1, i_bb1, i_s1, ss_i1) = process_commands bodies1 env1 opnds1 i_bb1 i_s1 ss_i1 in
+      let (env0, opnds0, i_bb0, i_s0, ss_i0) = process_commands bodies0 local_tys0 env0 opnds0 i_bb0 i_s0 ss_i0 in
+      let (env1, opnds1, i_bb1, i_s1, ss_i1) = process_commands bodies1 local_tys1 env1 opnds1 i_bb1 i_s1 ss_i1 in
       let rec iter env0 env1 =
         try
           check_codepos_refines_codepos_core env0 opnds0 i_bb0 i_s0 ss_i0 env1 opnds1 i_bb1 i_s1 ss_i1
         with LocalAddressTaken (x0, x1) ->
+          (* From here on, the locals are accessed through pointers, so their layouts matter *)
+          check_local_tys_match local_tys0 x0 local_tys1 x1;
           if List.assoc x0 env0 <> List.assoc x1 env1 then failwith (Printf.sprintf "The states of the two locals %s and %s whose address is taken are not equal" (string_of_lv_path x0) (string_of_lv_path x1));
           if !verbosity >= verbosity_basic_block then Printf.printf "Caught LocalAddressTaken (%s, %s); restarting codepos check\n" (string_of_lv_path x0) (string_of_lv_path x1);
           let a = fresh_symbol () in

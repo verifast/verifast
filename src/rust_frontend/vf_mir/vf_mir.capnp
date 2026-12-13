@@ -306,7 +306,12 @@ struct TyKind {
     }
 
     struct FnPtrTy {
-        output @0: Ty; # We only need the return type for now
+        output @0: Ty; # VeriFast only needs the return type for now
+        # The rest identifies the type; the refinement checker compares it.
+        erasedInputsAndOutput @1: List(Ty); # The input types and the output type, with all regions erased
+        header @2: Text; # Safety, ABI and whether it is variadic
+        # One item for each region that occurs in the signature, in order: which bound region it is, or "_" for a free one.
+        boundRegions @3: List(Text);
     }
 
     struct RawPtrTy {
@@ -681,6 +686,7 @@ struct Rvalue {
         kind @2: CastKind;
         operand @0: Operand;
         ty @1: Ty;
+        operandTy @3: Ty; # The type of the operand (e.g. `*const [T; N]` in an unsizing coercion to `*const [T]`)
     }
 
     struct AggregateData {
