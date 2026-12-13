@@ -888,6 +888,8 @@ struct Trait {
 
     name @0: Text;
     requiredFns @1: IndList(RequiredFn);
+    isUnsafe @2: Bool;
+    isExported @3: Bool; # Whether other crates can name the trait
 }
 
 struct TyAlias {
