@@ -1949,6 +1949,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let ghost_stmts = ref Args.ghost_stmts
       let body_imp_loc = Args.body_imp_loc
       let body_tr_defs_ctx = Args.body_tr_defs_ctx
+      let local_mir_tys : (string, D.ty) Hashtbl.t = Hashtbl.create 16
 
       let fetch_ghost_stmts_before (l : Ast.loc0) =
         let* gs_before, gs_rem =
@@ -1991,6 +1992,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let src_info_cpn = source_info_get local_decl_cpn in
       let* { Mir.span = loc; Mir.scope } = translate_source_info src_info_cpn in
       let ty_cpn = ty_get local_decl_cpn |> D.decode_ty in
+      Hashtbl.replace State.local_mir_tys id ty_cpn;
       Rocq_writer.rocq_print_tuple TranslatorArgs.rocq_writer begin fun () ->
         Rocq_writer.rocq_print_tuple_element TranslatorArgs.rocq_writer begin fun () ->
           Rocq_writer.rocq_print_string_literal TranslatorArgs.rocq_writer id
@@ -2613,7 +2615,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 Ok
                   ( tmp_rvalue_binders,
                     FnCallResult (CastExpr (fn_loc, PtrTypeExpr (fn_loc, ManifestTypeExpr (fn_loc, Int (Unsigned, FixedWidthRank 0))), arg)) )
-            | "std::slice::<impl [T]>::as_ptr" ->
+            | "std::slice::<impl [T]>::as_ptr" | "std::slice::<impl [T]>::as_mut_ptr" ->
                 let [ Mir.GenArgType gen_arg_ty_info; _ ] = substs in
                 let [ arg ] = args in
                 Ok
@@ -3205,6 +3207,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 in
                 Ok (`TrRvalueAggregate init_stmts_builder))
 
+    (* If local `id` has type `&[T; N]`, `&mut [T; N]`, `*const [T; N]` or `*mut [T; N]`, returns N. *)
+    let pointee_array_size_of_local (id : string) =
+      match Hashtbl.find_opt State.local_mir_tys id with
+      | Some { kind = (Ref { ty = { kind = Array { size; _ }; _ }; _ }
+                      | RawPtr { ty = { kind = Array { size; _ }; _ }; _ }); _ } -> Some size
+      | _ -> None
+
     let translate_rvalue (rvalue_cpn : RvalueRd.t) (loc : Ast.loc) =
       let open RvalueRd in
       let tr_operand operand =
@@ -3373,6 +3382,30 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                   Static ))
             in
             Ok (`TrRvalueExpr e)
+          (* Unsizing coercion from a pointer or reference to an array `[T; N]` to a pointer or
+             reference to a slice `[T]`, e.g. `p as *const [T]` or `&[T; N]` to `&[T]`.
+             The result is a slice pointer to the same address with length N. *)
+          | { kind = PointerCoercion;
+              operand = (Copy { local; projection = [] } | Move { local; projection = [] });
+              ty = { kind = (Ref { ty = { kind = Slice elem_ty_cpn; _ }; _ }
+                            | RawPtr { ty = { kind = Slice elem_ty_cpn; _ }; _ }); _ } }
+            when Option.is_some (pointee_array_size_of_local (translate_local_decl_id_ local.name)) ->
+            let src_id = translate_local_decl_id_ local.name in
+            let size = Option.get (pointee_array_size_of_local src_id) in
+            let* elem_ty_info = translate_decoded_ty elem_ty_cpn loc in
+            let elem_vf_ty = elem_ty_info.vf_ty in
+            let* len_expr = translate_ty_const size loc in
+            let src_expr = Ast.Var (loc, src_id) in
+            Ok (`TrRvalueExpr
+              (result_of_outcome loc
+                (Ast.CallExpr
+                  ( loc,
+                    "std::ptr::slice_from_raw_parts_mut",
+                    [ elem_vf_ty ],
+                    [],
+                    [ LitPat (Ast.CastExpr (loc, Ast.PtrTypeExpr (loc, elem_vf_ty), src_expr));
+                      LitPat len_expr ],
+                    Ast.Static ))))
           | _ ->
           let* ty_info = translate_decoded_ty cast_data.ty loc in
           let ty = ty_info.vf_ty in
