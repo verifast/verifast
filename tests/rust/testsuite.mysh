@@ -57,6 +57,7 @@ cd purely_unsafe
   verifast simple_reverse.rs
   verifast -ignore_unwind_paths account.rs
   verifast -ignore_unwind_paths account_value.rs
+  verifast -ignore_unwind_paths struct_local_values.rs
   verifast -ignore_unwind_paths point_value.rs
   verifast -ignore_unwind_paths account_with_box.rs
   verifast -ignore_unwind_paths deque_i32.rs

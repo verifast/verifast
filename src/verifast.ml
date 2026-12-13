@@ -1047,7 +1047,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           (* If a struct directly or indirectly contains an array, we treat it like a resource, not like a pure value. *)
           let rec can_treat_field_purely (f, (l, gh, tp, symb, init_opt)) =
             match tp with
-              StaticArrayType (_, _) -> false
+              StaticArrayType (_, _) | UnionType _ -> false
             | StructType (sn, _) ->
               let (_, _, body_opt, _, _) = List.assoc sn structmap in
               begin match body_opt with
@@ -1065,7 +1065,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               let (_, _, body_opt, _, _) = List.assoc sn structmap in
               match body_opt with
                 Some (_, fds, _) ->
-                e = None || not (List.for_all can_treat_field_purely fds)
+                (e = None && (dialect <> Some Rust || fds = [])) || not (List.for_all can_treat_field_purely fds)
               | _ -> false
               ->
             produce_object (RefType t)
@@ -1118,7 +1118,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               produce_points_to_chunk_ l h t (if is_const_var then real_half else real_unit) addr RegularPointsTo v $. fun h ->
               iter h ((x, RefType(t)) :: tenv) ghostenv ((x, addr)::env) xs
             end else begin
-              if e = None && not pure then
+              let is_rust_value_struct = match t with StructType _ -> dialect = Some Rust | _ -> false in
+              if e = None && not pure && not is_rust_value_struct then
                 iter h ((x, t) :: tenv) ghostenv env xs
               else
                 iter h ((x, t) :: tenv) ghostenv ((x, v)::env) xs

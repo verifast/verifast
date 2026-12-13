@@ -233,6 +233,7 @@ impl<T> RefCell<T> {
         // Return a RefMut object that will reset the mutably_borrowed flag when dropped
         //@ assert full_borrow(?kv, <T>.full_borrow_content(_t, &(*ref_origin(this)).value));
         //@ close exists(kv);
+        //@ leak exists(kv);
         let r = RefMut { refcell: this };
         //@ close RefMut_own::<'a, T>(_t, r);
         r
