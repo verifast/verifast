@@ -4705,7 +4705,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     Ok (params, loc)
 
   let translate_trait_required_fn (adt_defs : Mir.adt_def_tr list)
-      (trait_name : string) (required_fn_cpn : TraitRd.RequiredFn.t) =
+      (trait_name : string) (trait_is_unsafe : bool) (trait_is_exported : bool)
+      (required_fn_cpn : TraitRd.RequiredFn.t) =
     let open TraitRd.RequiredFn in
     let name = name_get required_fn_cpn in
     let* loc = translate_span_data (name_span_get required_fn_cpn) in
@@ -4722,32 +4723,47 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let contract = contract_get_list required_fn_cpn in
     let* annots = ListAux.try_map translate_annotation contract in
     let annots = List.map translate_annot_to_vf_parser_inp annots in
-    let* ( ( (nonghost_callers_only : bool),
-             ((fn_type_clause : _ option), safetyProof),
-             (pre_post : _ option),
-             (terminates : bool) ),
-           (assume_correct : bool) ) =
-      if unsafe then Ok (VfMirAnnotParser.parse_func_contract loc annots)
-      else (
-        if contract <> [] then
-          raise
-            (Ast.StaticError
-               ( loc,
-                 "An explicit spec on a safe trait required function is not \
-                  yet supported",
-                 None ));
+    let* ( (generated_pre_post_opt : _ option),
+           ( ( (nonghost_callers_only : bool),
+               ((fn_type_clause : _ option), safetyProof),
+               (pre_post : _ option),
+               (terminates : bool) ),
+             (assume_correct : bool) ) ) =
+      if unsafe then Ok (None, VfMirAnnotParser.parse_func_contract loc annots)
+      else
         let params =
           List.combine arg_names input_infos
           |> List.map (fun (arg_name, ty_info) -> (loc, arg_name, ty_info))
         in
         let result = (loc, output) in
-        let* contract =
+        let* generated_pre_post =
           gen_contract adt_defs loc
             (List.map TrName.lft_name_without_apostrophe
                (lifetime_params_get_list required_fn_cpn))
             [] [] [] params result
         in
-        Ok ((false, (None, None), Some contract, false), false))
+        if contract = [] then
+          Ok (None, ((false, (None, None), Some generated_pre_post, false), false))
+        else (
+          (* Callers that are generic over the trait use the explicit spec, so
+             every implementation must satisfy it. The implementations in this
+             crate are checked against it. An implementation in another crate is
+             only known to satisfy the explicit spec if implementing the trait
+             is an unsafe obligation, or if no other crate can implement the
+             trait. Otherwise, a safe implementation elsewhere is only known to
+             satisfy the generated spec. *)
+          if trait_is_exported && not trait_is_unsafe then
+            raise
+              (Ast.StaticError
+                 ( loc,
+                   "An explicit spec on a safe required function of a safe \
+                    trait is supported only if the trait is not exported from \
+                    this crate: implementations in other crates are only known \
+                    to satisfy the generated spec",
+                   None ));
+          Ok
+            ( Some generated_pre_post,
+              VfMirAnnotParser.parse_func_contract loc annots ))
     in
     if assume_correct then
       Ast.static_error loc
@@ -4776,7 +4792,87 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           (*virtual*) false,
           (*overrides*) [] )
     in
-    Ok decl
+    (* Safe code that calls the function through the trait only establishes
+       the generated precondition and only relies on the generated
+       postcondition. Check that the explicit spec satisfies the generated
+       spec, using the safety_proof clause, if any, as the proof. *)
+    let safe_check_decls =
+      match generated_pre_post_opt with
+      | None -> []
+      | Some generated_pre_post ->
+          let generated_pre_post =
+            if Args.ignore_unwind_paths then
+              Rust_parser.result_spec_of_outcome_spec generated_pre_post
+            else generated_pre_post
+          in
+          let tparams = [ "Self" ] @ lifetime_params_get_list required_fn_cpn in
+          let call_e =
+            Ast.CallExpr
+              ( loc,
+                Printf.sprintf "%s::%s" trait_name name,
+                List.map (fun x -> Ast.IdentTypeExpr (loc, None, x)) tparams,
+                [],
+                List.map (fun x -> Ast.LitPat (Ast.Var (loc, x))) arg_names,
+                Ast.Static )
+          in
+          let body =
+            match safetyProof with
+            | None -> [ Ast.ReturnStmt (loc, Some call_e) ]
+            | Some (lproof, ss, _) -> (
+                let result_var = ref None in
+                let ss =
+                  ss
+                  |> List.map (function
+                       | Ast.DeclStmt
+                           ( ld,
+                             [
+                               ( lx,
+                                 tx,
+                                 x,
+                                 Some
+                                   (Ast.CallExpr
+                                     (_, "call", [], [], [], Ast.Static)),
+                                 flags );
+                             ] ) ->
+                           result_var := Some x;
+                           Ast.DeclStmt (ld, [ (lx, tx, x, Some call_e, flags) ])
+                       | Ast.ExprStmt
+                           (Ast.CallExpr (lc, "call", [], [], [], Ast.Static))
+                         ->
+                           result_var := Some "$result";
+                           Ast.DeclStmt
+                             ( lc,
+                               [
+                                 ( lc,
+                                   None,
+                                   "$result",
+                                   Some call_e,
+                                   (ref false, ref None) );
+                               ] )
+                       | s -> Ast.PureStmt (Ast.stmt_loc s, s))
+                in
+                match !result_var with
+                | None -> Ast.static_error lproof "Missing 'call()' statement." None
+                | Some x -> ss @ [ Ast.ReturnStmt (loc, Some (Ast.Var (loc, x))) ])
+          in
+          [
+            Ast.Func
+              ( loc,
+                Ast.Regular,
+                Ast.unbounded_tparams tparams,
+                Some ret_ty,
+                Printf.sprintf "%s::%s$safe_check" trait_name name,
+                vf_param_decls,
+                false,
+                (None, None),
+                Some generated_pre_post,
+                false,
+                Some (body, loc),
+                false,
+                [] );
+          ]
+    in
+    Ok (decl :: safe_check_decls)
 
   let translate_ty_alias_decl (ty_alias_cpn : VfMirStub.Reader.TyAlias.t) =
     let open VfMirStub.Reader.TyAlias in
@@ -4801,7 +4897,14 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                     (TraitRd.RequiredFn.contract_get required_fn_cpn)))
       else required_fns
     in
-    ListAux.try_map (translate_trait_required_fn adt_defs name) required_fns
+    let is_unsafe = TraitRd.is_unsafe_get trait_cpn in
+    let is_exported = TraitRd.is_exported_get trait_cpn in
+    let* required_fn_decls =
+      ListAux.try_map
+        (translate_trait_required_fn adt_defs name is_unsafe is_exported)
+        required_fns
+    in
+    Ok (List.flatten required_fn_decls)
 
   let decode_clause (clause_cpn : D.clause) =
     match clause_cpn with
@@ -8130,6 +8233,24 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let debug_infos = VF0.DbgInfoRustFe debug_infos in
       let trait_impl_prototypes =
         compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
+      in
+      (* A safe function with an explicit spec that implements a trait
+         function would get two prototypes: one with the trait function's
+         spec and one with its generated spec. Keep only the former. The
+         trait function's spec is either the generated spec or has been
+         checked to satisfy it (see translate_trait_required_fn). *)
+      let trait_impl_prototype_names =
+        trait_impl_prototypes
+        |> List.filter_map (function
+             | Ast.Func (_, _, _, _, g, _, _, _, _, _, _, _, _) -> Some g
+             | _ -> None)
+      in
+      let body_sigs =
+        body_sigs
+        |> List.filter (function
+             | _, Ast.Func (_, _, _, _, g, _, _, _, _, _, _, _, _) ->
+                 not (List.mem g trait_impl_prototype_names)
+             | _ -> true)
       in
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
