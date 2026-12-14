@@ -1955,7 +1955,10 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             let is_chunk_candidate (Chunk (found_symb, found_targs, found_coef, found_terms, _)) =
               let expected_terms = (current_this_opt |> Option.map snd |> Option.to_list) @ current_indices @ current_input_args in
               if predname_eq found_symb (to_symb, true) then
-                for_all2 definitely_equal (take (List.length (expected_terms)) found_terms) expected_terms
+                for_all2 definitely_equal (take (List.length (expected_terms)) found_terms) expected_terms &&
+                (* A chunk of the same predicate with other type arguments, such as a whole-array [points_to<[T; N]>]
+                   chunk at the address of a wanted [points_to<T>] chunk, is not a candidate. *)
+                List.length found_targs = List.length current_targs && List.for_all2 unify found_targs current_targs
               else
                 let (fsymb, literal) = found_symb in 
                 match try_assq fsymb !pred_ctor_applications with

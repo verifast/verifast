@@ -25,3 +25,14 @@ unsafe fn overwrite_array_field<T: Copy>(dst: *mut Outer<T>, new_arr: [T; 2])
     (*dst).arr = new_arr;
     //@ close_points_to(dst);
 }
+
+// An array field's points-to chunk is a whole-array chunk; an array chunk for the field's elements is obtained from it
+// (Array_to_array), not by auto-closing the array predicate from element chunks.
+unsafe fn array_field_elems<T>(dst: *mut Outer<T>)
+//@ req *dst |-> ?d;
+//@ ens *dst |-> d;
+{
+    //@ open_points_to(dst);
+    //@ assert array::<T>((&(*dst).arr) as *T, 2, ?elems);
+    //@ close_points_to(dst);
+}
