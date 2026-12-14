@@ -76,6 +76,8 @@ cd purely_unsafe
   verifast traits_prim_self.rs
   verifast -allow_should_fail -allow_dead_code traits_prim_self_error.rs
   verifast traits_generic_impl.rs
+  verifast traits_struct_args.rs
+  verifast -allow_should_fail -allow_dead_code traits_struct_args_error.rs
   verifast pred_fam.rs
   verifast -ignore_unwind_paths -allow_assume tree3.rs
   verifast generic_structs.rs

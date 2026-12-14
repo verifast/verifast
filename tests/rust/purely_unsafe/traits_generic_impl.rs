@@ -1,5 +1,6 @@
-// Trait implementations with generic parameters, or for a type with type arguments, are not yet checked against the
-// trait's specification, but they verify.
+// Trait implementations with generic parameters are not yet checked against the trait's specification, but they
+// verify. An implementation for a struct with type arguments, but without generic parameters, is checked (see
+// traits_struct_args.rs).
 
 mod digits {
 

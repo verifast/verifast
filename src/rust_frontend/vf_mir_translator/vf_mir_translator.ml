@@ -7715,25 +7715,32 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       body_module_paths traits_and_body_decls trait_impls =
     trait_impls
     |> Util.flatmap (fun { loc = limpl; of_trait; gen_args; self_ty; generics; items } ->
-           (* The impl's self type: a struct without type arguments, or (if [self_ty] is empty) a primitive type, taken
-              from the first generic argument of the impl's trait reference. The prototype has only the trait function's
-              type parameters, so an impl with generic parameters, or for a struct with type arguments, is not checked
-              against the trait's spec; before, the prototype's name did not match the body's, which includes the type
-              arguments. *)
+           (* The impl's self type: a struct without type arguments, or the type that the first generic argument of the
+              impl's trait reference translates to, if that is a primitive type or a struct type whose type arguments are
+              such types (e.g. [u8] or [Pair<u8>]). The prototype has only the trait function's type parameters, so an
+              impl with generic parameters is not checked against the trait's spec; before, the prototype's name did not
+              match the body's, which includes the type arguments. *)
+           let rec type_of_type_expr (te : Ast.type_expr) =
+             match te with
+             | Ast.ManifestTypeExpr (_, t) -> Some t
+             | Ast.StructTypeExpr (_, Some name, None, [], targs) ->
+                 let ts = List.filter_map type_of_type_expr targs in
+                 if List.length ts = List.length targs then Some (Ast.StructType (name, ts)) else None
+             | _ -> None
+           in
+           let self_ty_has_type_args =
+             match gen_args with
+             | { kind = D.Type { kind = Adt { substs = [] } } } :: _ -> false
+             | _ -> true
+           in
            let self_type =
              if generics <> [] then None
-             else if self_ty <> "" then
-               match gen_args with
-               | { kind = D.Type { kind = Adt { substs = [] } } } :: _ -> Some (Ast.StructType (self_ty, []))
-               | _ -> None
+             else if self_ty <> "" && not self_ty_has_type_args then Some (Ast.StructType (self_ty, []))
              else
                match gen_args with
                | { kind = D.Type t } :: _ -> (
                    match translate_decoded_ty t limpl with
-                   | Ok tr -> (
-                       match tr.vf_ty with
-                       | Ast.ManifestTypeExpr (_, t) -> Some t
-                       | _ -> None)
+                   | Ok tr -> type_of_type_expr tr.vf_ty
                    | Error _ -> None
                    | exception Ast.StaticError _ -> None)
                | _ -> None
@@ -7774,7 +7781,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                           (Some split_name, snd split_name)
                       | None ->
                           ( None,
-                            if self_ty <> "" then Printf.sprintf "<%s as %s>::%s" self_ty of_trait item
+                            if self_ty <> "" && not self_ty_has_type_args then
+                              Printf.sprintf "<%s as %s>::%s" self_ty of_trait item
                             else item_def_path )
                     in
                     match
