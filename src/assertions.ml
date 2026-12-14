@@ -1214,6 +1214,35 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             end
           end
         end $. fun () ->
+        begin fun cont ->
+          match dialect, targs, pats, tps0, tps with
+            Some Rust, [elemTp], pat0::_, tp00::_, tp0::_ when predname_eq g (array_symb (), true) ->
+            let p_opt =
+              match pat0 with
+                TermPat t -> Some t
+              | SrcPat (LitPat e) -> Some (prover_convert_term (eval None env e) tp00 tp0)
+              | _ -> None
+            in
+            begin match p_opt with
+              None -> cont ()
+            | Some p ->
+              match extract begin function
+                  Chunk (g', [arrTp], coef', [p'; v], _) when predname_eq g' (generic_points_to_symb (), true) && definitely_equal p' p ->
+                  begin match unfold_inferred_type arrTp with
+                    StaticArrayType (elemTp', elemCount') when unify elemTp' elemTp -> Some (coef', v, elemTp', elemCount')
+                  | _ -> None
+                  end
+                | _ -> None
+                end h
+              with
+                None -> cont ()
+              | Some ((coef', v, elemTp', elemCount'), h) ->
+                let elems = mk_app (get_pure_func_symb "Array_elems") [typeid_of_core l typeid_env elemTp'; typeid_of_core l typeid_env elemCount'; v] in
+                let count = eval_const_type l typeid_env elemCount' in
+                consume_chunk_core_core (Chunk ((array_symb (), true), [elemTp'], coef', [p; count; elems], None)::h)
+            end
+          | _ -> cont ()
+        end $. fun () ->
         let message =
           Printf.sprintf "No matching heap chunks: %s" (string_of_chunk_asn env g targs coef coefpat pats)
         in
@@ -1926,7 +1955,10 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             let is_chunk_candidate (Chunk (found_symb, found_targs, found_coef, found_terms, _)) =
               let expected_terms = (current_this_opt |> Option.map snd |> Option.to_list) @ current_indices @ current_input_args in
               if predname_eq found_symb (to_symb, true) then
-                for_all2 definitely_equal (take (List.length (expected_terms)) found_terms) expected_terms
+                for_all2 definitely_equal (take (List.length (expected_terms)) found_terms) expected_terms &&
+                (* A chunk of the same predicate with other type arguments, such as a whole-array [points_to<[T; N]>]
+                   chunk at the address of a wanted [points_to<T>] chunk, is not a candidate. *)
+                List.length found_targs = List.length current_targs && List.for_all2 unify found_targs current_targs
               else
                 let (fsymb, literal) = found_symb in 
                 match try_assq fsymb !pred_ctor_applications with
@@ -2287,9 +2319,19 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           h
         with
         | Some (coef, h) ->
-          let chunks = fmap |> List.map begin fun (fn', (_, Real, ft', _, _)) ->
-            let (_, Some (_, (_, _, _, _, symb_', _, _))) = List.assoc (sn, fn') field_pred_map in
-            Chunk ((symb_', true), wanted_targs, coef, [structPointerTerm; get_unique_var_symb_non_ghost fn' ft'], None)
+          let tpenv = List.combine tparams wanted_targs in
+          let (_, _, _, _, structTypeidFunc) = List.assoc sn structmap in
+          let targ_typeids = List.map (typeid_of_core l typeid_env) wanted_targs in
+          let structTypeid = ctxt#mk_app structTypeidFunc targ_typeids in
+          let chunks = fmap |> map_with_is_last begin fun (fn', (_, Real, ft', offset_opt, _)) is_last_field ->
+            let ft_inst = unfold_inferred_type (instantiate_type tpenv ft') in
+            match ft_inst, offset_opt with
+              (StaticArrayType _ | StructType _ | UnionType _), Some offsetFunc ->
+              let faddr = mk_field_ptr structPointerTerm structTypeid (ctxt#mk_app offsetFunc targ_typeids) is_last_field in
+              Chunk ((generic_points_to__symb, true), [ft_inst], coef, [faddr; get_unique_var_symb_non_ghost fn' ft_inst], None)
+            | _ ->
+              let (_, Some (_, (_, _, _, _, symb_', _, _))) = List.assoc (sn, fn') field_pred_map in
+              Chunk ((symb_', true), wanted_targs, coef, [structPointerTerm; get_unique_var_symb_non_ghost fn' ft'], None)
           end in
           let chunks =
             match padding_predsymb_opt with
@@ -2314,12 +2356,23 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           None -> cont None
         | Some ((coef, v), h) ->
           let tpenv = List.combine tparams wanted_targs in
+          let (_, _, _, _, structTypeidFunc) = List.assoc sn structmap in
+          let targ_typeids = List.map (typeid_of_core l typeid_env) wanted_targs in
+          let structTypeid = ctxt#mk_app structTypeidFunc targ_typeids in
           let (_, _, getters, _, _) = List.assoc sn struct_accessor_map in
-          let chunks = List.map2 begin fun (fn', (_, Real, ft', _, _)) (_, getter) ->
-            let fv = prover_convert_term (ctxt#mk_app getter [v]) ft' (instantiate_type tpenv ft') in
-            let ((_, (_, _, _, _, symb', _, _)), _) = List.assoc (sn, fn') field_pred_map in
-            Chunk ((symb', true), wanted_targs, coef, [structPointerTerm; fv], None)
-          end fmap getters in
+          let n_fields = List.length fmap in
+          let chunks = List.mapi begin fun idx ((fn', (_, Real, ft', offset_opt, _)), (_, getter)) ->
+            let is_last_field = idx = n_fields - 1 in
+            let ft_inst = unfold_inferred_type (instantiate_type tpenv ft') in
+            let fv = prover_convert_term (ctxt#mk_app getter [v]) ft' ft_inst in
+            match ft_inst, offset_opt with
+              (StaticArrayType _ | StructType _ | UnionType _), Some offsetFunc ->
+              let faddr = mk_field_ptr structPointerTerm structTypeid (ctxt#mk_app offsetFunc targ_typeids) is_last_field in
+              Chunk ((generic_points_to_symb (), true), [ft_inst], coef, [faddr; fv], None)
+            | _ ->
+              let ((_, (_, _, _, _, symb', _, _)), _) = List.assoc (sn, fn') field_pred_map in
+              Chunk ((symb', true), wanted_targs, coef, [structPointerTerm; fv], None)
+          end (List.combine fmap getters) in
           let chunks =
             match padding_predsymb_opt with
               None -> chunks
@@ -2362,12 +2415,24 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             with
               None -> cont None
             | Some (coef, h) ->
+              let s_tpenv = List.combine tparams targs in
+              let targ_typeids = List.map (typeid_of_core l typeid_env) targs in
+              let structTypeid = ctxt#mk_app structTypeidFunc targ_typeids in
               let rec iter h = function
                 [] -> cont (Some (Chunk ((generic_points_to__symb (), true), [wanted_targ], coef, [structPointerTerm; get_unique_var_symb_non_ghost sn wanted_targ], None)::h))
-              | (fn, (_, Real, ft, _, _))::fds ->
-                let ((_, (_, _, _, _, symb, _, _)), Some (_, (_, _, _, _, symb_, _, _))) = List.assoc (sn, fn) field_pred_map in
-                consume_chunk rules_cell h typeid_env [] [] [] l (symb_, true) targs real_unit (TermPat coef) (Some 1) [TermPat structPointerTerm; dummypat] @@ fun _ h _ _ _ _ _ _ ->
-                iter h fds
+              | (fn, (_, Real, ft, offset_opt, _))::fds ->
+                let is_last_field = fds = [] in
+                let ft_inst = unfold_inferred_type (instantiate_type s_tpenv ft) in
+                begin match ft_inst, offset_opt with
+                  (StaticArrayType _ | StructType _ | UnionType _), Some offsetFunc ->
+                  let faddr = mk_field_ptr structPointerTerm structTypeid (ctxt#mk_app offsetFunc targ_typeids) is_last_field in
+                  consume_chunk rules_cell h typeid_env [] [] [] l (generic_points_to__symb (), true) [ft_inst] real_unit (TermPat coef) (Some 1) [TermPat faddr; dummypat] @@ fun _ h _ _ _ _ _ _ ->
+                  iter h fds
+                | _ ->
+                  let ((_, (_, _, _, _, symb, _, _)), Some (_, (_, _, _, _, symb_, _, _))) = List.assoc (sn, fn) field_pred_map in
+                  consume_chunk rules_cell h typeid_env [] [] [] l (symb_, true) targs real_unit (TermPat coef) (Some 1) [TermPat structPointerTerm; dummypat] @@ fun _ h _ _ _ _ _ _ ->
+                  iter h fds
+                end
               in
               iter h fmap
             end
@@ -2411,14 +2476,27 @@ module Assertions(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             with
               None -> cont None
             | Some (coef, h) ->
+              let s_tpenv = List.combine tparams targs in
+              let targ_typeids = List.map (typeid_of_core l typeid_env) targs in
+              let structTypeid = ctxt#mk_app structTypeidFunc targ_typeids in
               let rec iter h vs = function
                 [] ->
                 let (_, csym, _, _, _) = List.assoc sn struct_accessor_map in
                 cont (Some (Chunk ((generic_points_to_symb (), true), [wanted_targ], coef, [structPointerTerm; ctxt#mk_app csym (List.rev vs)], None)::h))
-              | (fn, (_, Real, ft, _, _))::fds ->
-                let ((_, (_, _, _, _, symb, _, _)), _) = List.assoc (sn, fn) field_pred_map in
-                consume_chunk rules_cell h typeid_env [] [] [] l (symb, true) targs real_unit (TermPat coef) (Some 1) [TermPat structPointerTerm; dummypat] @@ fun _ h _ [_; v] _ _ _ _ ->
-                iter h (v::vs) fds
+              | (fn, (_, Real, ft, offset_opt, _))::fds ->
+                let is_last_field = fds = [] in
+                let ft_inst = unfold_inferred_type (instantiate_type s_tpenv ft) in
+                begin match ft_inst, offset_opt with
+                  (StaticArrayType _ | StructType _ | UnionType _), Some offsetFunc ->
+                  let faddr = mk_field_ptr structPointerTerm structTypeid (ctxt#mk_app offsetFunc targ_typeids) is_last_field in
+                  consume_chunk rules_cell h typeid_env [] [] [] l (generic_points_to_symb (), true) [ft_inst] real_unit (TermPat coef) (Some 1) [TermPat faddr; dummypat] @@ fun _ h _ [_; v] _ _ _ _ ->
+                  let v = prover_convert_term v ft_inst ft in
+                  iter h (v::vs) fds
+                | _ ->
+                  let ((_, (_, _, _, _, symb, _, _)), _) = List.assoc (sn, fn) field_pred_map in
+                  consume_chunk rules_cell h typeid_env [] [] [] l (symb, true) targs real_unit (TermPat coef) (Some 1) [TermPat structPointerTerm; dummypat] @@ fun _ h _ [_; v] _ _ _ _ ->
+                  iter h (v::vs) fds
+                end
               in
               iter h [] fmap
             end

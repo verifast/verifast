@@ -173,6 +173,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         | _ -> cont ()
 
   let rec verify_stmt (pn,ilist) blocks_done lblenv tparams boxes pure leminfo funcmap predinstmap sizemap tenv ghostenv h env s tcont return_cont econt =
+    current_stmt_env := env;
     let l = stmt_loc s in
     if not (is_transparent_stmt s) then begin !stats#stmtExec l; reportStmtExec l end;
     let break_label () = if pure then "#ghostBreak" else "#break" in
@@ -251,9 +252,10 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           let fterm = get_unique_var_symb "lem" (PtrType Void) in
           (fterm, None, None)
         | Some fpe ->
-          let (lfn, fn) =
+          let (lfn, fn, f_targs_expr) =
             match fpe with
-              Var (lfn, x) -> (lfn, x)
+              Var (lfn, x) -> (lfn, x, [])
+            | CallExpr (lfn, x, targs, [], [], Static) -> (lfn, x, targs)
             | _ -> static_error (expr_loc fpe) "Function name expected" None
           in
           match resolve Real (pn,ilist) l fn funcmap with
@@ -261,7 +263,22 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           | Some (fn, FuncInfo (funenv, fterm, lf, k, f_tparams, rt, ps, nonghost_callers_only, pre, pre_tenv, post, terminates, (functype_opt, _), body', virt, overrides)) ->
             if stmt_ghostness = Ghost && not (is_lemma k) then static_error l "Not a lemma function." None;
             if stmt_ghostness = Real && k <> Regular then static_error l "Regular function expected." None;
-            if f_tparams <> [] then static_error l "Taking the address of a function with type parameters is not yet supported." None;
+            let (f_tpenv, funenv, rt, ps) =
+              if f_tparams = [] && f_targs_expr = [] then
+                ([], funenv, rt, ps)
+              else
+                let f_targs = List.map (check_pure_type (pn,ilist) tparams Real) f_targs_expr in
+                let f_tpenv =
+                  match zip (List.map fst f_tparams) f_targs with
+                    None -> static_error l "Incorrect number of type arguments for target function." None
+                  | Some bs -> bs
+                in
+                let f_targ_typeid_env = typeid_env_of_tpenv l env f_tpenv in
+                let funenv = funenv @ f_targ_typeid_env in
+                let rt = option_map (instantiate_type f_tpenv) rt in
+                let ps = List.map (fun (x, tp) -> (x, instantiate_type f_tpenv tp)) ps in
+                (f_tpenv, funenv, rt, ps)
+            in
             if body' = None then register_prototype_used lf fn (Some fterm);
             if stmt_ghostness = Ghost then begin
               if nonghost_callers_only then static_error l "Function pointer chunks cannot be produced for nonghost_callers_only lemmas." None;
@@ -270,7 +287,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               | LemInfo (lems, g0, indinfo, nonghost_callers_only) ->
                 if not (List.mem fn lems) then static_error l "Function pointer chunks can only be produced for preceding lemmas." None
             end;
-            (fterm, functype_opt, Some (funenv, rt, ps, pre, post, terminates))
+            (fterm, functype_opt, Some (funenv, f_tpenv, rt, ps, pre, post, terminates))
       in
       if stmt_ghostness = Ghost && (match leminfo with LemInfo (_, _, _, nonghost_callers_only) -> not nonghost_callers_only | _ -> false) && scope_opt = None then
         static_error l "produce_lemma_function_pointer_chunk statement must have a body." None;
@@ -334,7 +351,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 | DeclStmt (ld, [lx, tx, x, Some(CallExpr (lc, "call", [], [], [], Static)), _])::ss_after ->
                   if List.mem_assoc x tenv then static_error ld "Variable hides existing variable" None;
                   let t = option_map (check_pure_type (pn,ilist) tparams gh) tx in
-                  let Some (funenv1, rt1, xmap1, pre1, post1, terminates1) = funcinfo_opt in
+                  let Some (funenv1, f_tpenv1, rt1, xmap1, pre1, post1, terminates1) = funcinfo_opt in
                   let t = match t, rt1 with
                     _, None -> static_error ld "Function does not return a value" None
                   | Some t, Some rt1 ->
@@ -354,7 +371,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
               with_context (Executing (h, [], openBraceLoc, "Producing function type precondition")) $. fun () ->
               with_context PushSubcontext $. fun () ->
               let ftargenv = List.map (fun (x, v, v0) -> (x, v0)) args in
-              let pre_env = [("this", fterm)] @ currentThreadEnv @ ftargenv @ List.map (fun (x, x0, tp, t, t0) -> (x0, t0)) fparams in
+              let ft_typeid_env = typeid_env_of_tpenv l env tpenv in
+              let pre_env = [("this", fterm)] @ currentThreadEnv @ ftargenv @ List.map (fun (x, x0, tp, t, t0) -> (x0, t0)) fparams @ ft_typeid_env in
               let typeid_env = env in
               produce_asn typeid_env tpenv h [] pre_env pre real_unit None None $. fun h _ ft_env ->
               with_context PopSubcontext $. fun () ->
@@ -392,7 +410,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 if rt <> None then static_error l "To produce a lemma function pointer chunk for a lemma function type with a non-void return type, you must specify a lemma." None;
                 ftcheck_cont h ft_env
               | Some (callLoc, resultvar, ss_after) ->
-                let Some (funenv1, rt1, xmap1, pre1, post1, terminates1) = funcinfo_opt in
+                let Some (funenv1, f_tpenv1, rt1, xmap1, pre1, post1, terminates1) = funcinfo_opt in
                 begin match (rt, rt1) with
                   (None, _) -> ()
                 | (Some (t0, t), Some t1) -> expect_type_core l "Function return type: " (Some (stmt_ghostness = Ghost)) t1 t
@@ -414,7 +432,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 with_context (Executing (h, env, callLoc, "Verifying function call")) $. fun () ->
                 with_context PushSubcontext $. fun () ->
                 let pre1_env = currentThreadEnv @ List.map (fun (x, x0, tp, t, t0, x1, tp1) -> (x1, t)) fparams @ funenv1 in
-                consume_asn rules [] h env [] pre1_env pre1 true real_unit $. fun _ h _ f_env _ ->
+                consume_asn rules f_tpenv1 h env [] pre1_env pre1 true real_unit $. fun _ h _ f_env _ ->
                 let (result_var1, post1) = post1 in
                 let (f_env, ft_env, tenv, ghostenv, env) =
                   match rt1 with
@@ -435,7 +453,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                     in
                     (f_env, ft_env, tenv, ghostenv, env)
                 in
-                produce_asn typeid_env [] h [] f_env post1 real_unit None None $. fun h _ _ ->
+                produce_asn typeid_env f_tpenv1 h [] f_env post1 real_unit None None $. fun h _ _ ->
                 with_context PopSubcontext $. fun () ->
                 let tcont _ _ _ h _ = ftcheck_cont h ft_env in
                 verify_cont (pn,ilist) blocks_done lblenv tparams boxes pure leminfo funcmap predinstmap sizemap tenv ghostenv h env ss_after tcont return_cont econt
@@ -1057,7 +1075,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             | _ -> true
           in
           match t with
-            StaticArrayType (elemTp, elemCount) ->
+            StaticArrayType (elemTp, elemCount) when dialect <> Some Rust || !address_taken ->
             produce_object t
           | StructType (sn, targs) when
               !address_taken ||
@@ -2647,10 +2665,19 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           GhostTypeParam x when List.mem_assoc x typedecls -> true
         | tp -> type_fold_open b type_mentions_typedecl_type tp
       in
+      let is_stack_mem_chunk_symb psymb =
+        (try psymb == generic_points_to_symb () || psymb == generic_points_to__symb () with NoSuchPredicate _ -> false)
+        || List.exists (fun (_, ((_, (_, _, _, _, s, _, _)), s_opt)) ->
+             psymb == s || (match s_opt with Some (_, (_, _, _, _, s_, _, _)) -> psymb == s_ | None -> false)) field_pred_map
+        || List.exists (fun (_, (_, _, _, pad_opt, _)) ->
+             match pad_opt with Some pad -> psymb == pad | None -> false) structmap
+      in
       let produce_consumed_lifetime_token_chunks h cont =
         let h =
           if typedecls <> [] then
-            h |> List.filter (fun (Chunk (_, targs, _, _, _)) -> not @@ List.fold_left type_mentions_typedecl_type false targs)
+            h |> List.filter (fun (Chunk ((psymb, _), targs, _, _, _)) ->
+              is_stack_mem_chunk_symb psymb
+              || not (List.fold_left type_mentions_typedecl_type false targs))
           else
             h
         in
@@ -2663,8 +2690,9 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         iter h consumed_lifetime_token_chunks
       in
       check_block_declarations ss;
+      let typedecl_typeid_names = List.map (fun (tn, _) -> tn ^ "_typeid") typedecls in
       let cont h env =
-        cont h (List.filter (fun (x, _) -> List.mem_assoc x tenv) env)
+        cont h (List.filter (fun (x, _) -> List.mem_assoc x tenv || List.mem x typedecl_typeid_names) env)
       in
       let cont h tenv env =
         produce_consumed_lifetime_token_chunks h $. fun h ->

@@ -3216,6 +3216,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       StaticArrayType (t, _) when not is_rust -> normalize_pointee_type t
     | _ -> t
 
+  let current_stmt_env = ref []
   let inferred_type_typeids = Hashtbl.create 100
   let resolve_inferred_type obj state tp =
     state := EqConstraint tp;
@@ -6455,7 +6456,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     begin match Hashtbl.find_opt inferred_type_typeids obj with
       None ->
       let typeid_term = mk_typeid_term (Printf.sprintf "placeholder_%d" (Oo.id obj)) in
-      let resolve tp = ctxt#assert_term (ctxt#mk_eq typeid_term (typeid_of_core_core l msg env tp)) in
+      let resolve tp = ctxt#assert_term (ctxt#mk_eq typeid_term (typeid_of_core_core l msg (env @ !current_stmt_env) tp)) in
       Hashtbl.replace inferred_type_typeids obj (typeid_term, resolve);
       typeid_term
     | Some (typeid_term, _) ->
