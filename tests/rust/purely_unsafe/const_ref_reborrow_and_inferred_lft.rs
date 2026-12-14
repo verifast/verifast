@@ -23,3 +23,31 @@ unsafe fn write_via_ptr_write<'a>(slot: *mut &'a mut u32, r: &'a mut u32)
     let p = slot;
     core::ptr::write(p, r);
 }
+
+// The lifetime argument of the call below is inferred and resolved to 'a; it is a lifetime variable.
+struct Pair<'a, K, V> {
+    k: &'a K,
+    v: &'a mut V,
+}
+
+impl<'a, K, V> Pair<'a, K, V> {
+    unsafe fn into_kv(self) -> (&'a K, &'a mut V)
+    //@ req true;
+    //@ ens true;
+    {
+        (self.k, self.v)
+    }
+}
+
+struct Handle<'a, K, V> {
+    p: Pair<'a, K, V>,
+}
+
+impl<'a, K, V> Handle<'a, K, V> {
+    unsafe fn into_kv(self) -> (&'a K, &'a mut V)
+    //@ req true;
+    //@ ens true;
+    {
+        unsafe { self.p.into_kv() }
+    }
+}
