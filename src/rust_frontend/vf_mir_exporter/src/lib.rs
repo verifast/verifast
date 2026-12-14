@@ -342,7 +342,8 @@ struct TraitImplInfo {
     is_unsafe: bool,
     is_negative: bool,
     of_trait: rustc_hir::def_id::DefId,
-    self_ty: rustc_hir::def_id::DefId,
+    /// The self type's struct, or `None` if the self type is a primitive type.
+    self_ty: Option<rustc_hir::def_id::DefId>,
     items: Vec<TraitImplItemInfo>,
 }
 
@@ -386,11 +387,16 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
                             self_ty_path,
                         )) = impl_.self_ty.kind
                         {
-                            if let rustc_hir::def::Res::Def(
-                                rustc_hir::def::DefKind::Struct,
-                                self_ty,
-                            ) = self_ty_path.res
-                            {
+                            let self_ty = match self_ty_path.res {
+                                rustc_hir::def::Res::Def(rustc_hir::def::DefKind::Struct, self_ty) => {
+                                    Some(Some(self_ty))
+                                }
+                                // A primitive self type (e.g. `impl Trait for u8`) has no definition; the translator
+                                // takes it from the impl's trait reference.
+                                rustc_hir::def::Res::PrimTy(_) => Some(None),
+                                _ => None,
+                            };
+                            if let Some(self_ty) = self_ty {
                                 let mut items = Vec::<TraitImplItemInfo>::new();
                                 for item_id in impl_.items {
                                     let item = self.tcx.hir_impl_item(*item_id);
@@ -767,7 +773,9 @@ use rustc_span::RemapPathScopeComponents;
                     },
                 );
                 trait_impl_cpn.set_of_trait(&self.tcx.def_path_str(trait_impl.of_trait));
-                trait_impl_cpn.set_self_ty(&self.tcx.def_path_str(trait_impl.self_ty));
+                trait_impl_cpn.set_self_ty(
+                    &trait_impl.self_ty.map_or(String::new(), |self_ty| self.tcx.def_path_str(self_ty)),
+                );
                 trait_impl_cpn.fill_items(&trait_impl.items, |mut item_cpn, item| {
                     item_cpn.set_name(&item.name); 
                     item_cpn.set_def_id(&item.def_id);

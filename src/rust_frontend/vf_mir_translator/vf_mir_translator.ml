@@ -7715,16 +7715,32 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       body_module_paths traits_and_body_decls trait_impls =
     trait_impls
     |> Util.flatmap (fun { loc = limpl; of_trait; gen_args; self_ty; generics; items } ->
-           (* The prototype binds [Self] to [self_ty] without type arguments and has only the trait function's type
-              parameters, so it does not fit an impl with generic parameters or a self type with type arguments. Such
-              impls are not checked against the trait's spec; before, the prototype's name did not match the body's,
-              which includes the type arguments. *)
-           let self_ty_has_type_args =
-             match gen_args with
-             | { kind = Type { kind = Adt { substs = [] } } } :: _ -> false
-             | _ -> true
+           (* The impl's self type: a struct without type arguments, or (if [self_ty] is empty) a primitive type, taken
+              from the first generic argument of the impl's trait reference. The prototype has only the trait function's
+              type parameters, so an impl with generic parameters, or for a struct with type arguments, is not checked
+              against the trait's spec; before, the prototype's name did not match the body's, which includes the type
+              arguments. *)
+           let self_type =
+             if generics <> [] then None
+             else if self_ty <> "" then
+               match gen_args with
+               | { kind = D.Type { kind = Adt { substs = [] } } } :: _ -> Some (Ast.StructType (self_ty, []))
+               | _ -> None
+             else
+               match gen_args with
+               | { kind = D.Type t } :: _ -> (
+                   match translate_decoded_ty t limpl with
+                   | Ok tr -> (
+                       match tr.vf_ty with
+                       | Ast.ManifestTypeExpr (_, t) -> Some t
+                       | _ -> None)
+                   | Error _ -> None
+                   | exception Ast.StaticError _ -> None)
+               | _ -> None
            in
-           if generics <> [] || self_ty_has_type_args then [] else
+           match self_type with
+           | None -> []
+           | Some self_type ->
            let item_def_ids =
              List.map (fun ({ name; def_id } : D.trait_impl_item) -> (name, def_id)) items
            in
@@ -7756,7 +7772,10 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       | Some module_path ->
                           let split_name = TrName.split_def_path module_path item_def_path in
                           (Some split_name, snd split_name)
-                      | None -> (None, Printf.sprintf "<%s as %s>::%s" self_ty of_trait item)
+                      | None ->
+                          ( None,
+                            if self_ty <> "" then Printf.sprintf "<%s as %s>::%s" self_ty of_trait item
+                            else item_def_path )
                     in
                     match
                       traits_and_body_decls
@@ -7781,13 +7800,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                                    ( lf,
                                      Ast.TypeExpr
                                        (Ast.ManifestTypeExpr
-                                          (lf, Ast.StructType (self_ty, []))) )
+                                          (lf, self_type)) )
                                in
                                let pre =
                                  Ast.LetTypeAsn
                                    ( lf,
                                      "Self",
-                                     Ast.StructType (self_ty, []),
+                                     self_type,
                                      Ast.Sep
                                        ( lf,
                                          MatchAsn
