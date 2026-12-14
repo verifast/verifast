@@ -120,6 +120,7 @@ cd safe_abstraction
   verifast -ignore_unwind_paths test_division.rs
   verifast test_const_generics.rs
   verifast test_const_generics_structs.rs
+  verifast trait_impl_repeated_type_param.rs
   verifast slice_ref.rs
   verifast -allow_should_fail -allow_dead_code str_mut_ref.rs
   verifast -allow_should_fail -allow_dead_code slice_mut_inout.rs
