@@ -900,6 +900,7 @@ struct TyAlias {
 struct TraitImplItem {
     name @0: Text;
     defId @1: Text;
+    assocTy @2: Option(Ty);
 }
 
 struct TraitImpl {

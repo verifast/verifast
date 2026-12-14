@@ -48,6 +48,7 @@ let decl_loc_name_and_name_setter (d : decl) =
           fun ftn -> FuncTypeDecl (l, gh, rt, ftn, tparams, ftxs, xs, contract)
         )
   | TypePredDef (l, tparams, tp, predName, rhs) -> None
+  | TypeProjDef _ -> None
   | Func
       ( l,
         k,
