@@ -40,6 +40,7 @@ cd purely_unsafe
   verifast -allow_should_fail -allow_dead_code nonmut_let_immut.rs
   verifast struct_exprs.rs
   verifast scalars.rs
+  verifast bool_bitwise_ops.rs
   verifast -ignore_unwind_paths alloc.rs
   verifast -ignore_unwind_paths reverse.rs
   begin_sequential

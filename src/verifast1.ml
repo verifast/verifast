@@ -4722,6 +4722,12 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | Operation (l, Not, [e]) -> 
       let w = checkcon e in
       (WOperation (l, Not, [w], boolt), boolt, None)
+    | Operation (l, (BitAnd|BitOr|BitXor as operator), [e1; e2]) when is_rust && (let (_, t1, _) = check e1 in unfold_inferred_type t1 = Bool) ->
+      (* In Rust, `&`, `|` and `^` also apply to `bool` operands, without short-circuiting. The operands of a MIR
+         binary operation are already evaluated, so these are the logical `&&`, `||` and `!=`. *)
+      let w1 = checkcon e1 in
+      let w2 = checkcon e2 in
+      (WOperation (l, (match operator with BitAnd -> And | BitOr -> Or | _ -> Neq), [w1; w2], boolt), boolt, None)
     | Operation (l, (BitAnd|BitOr|BitXor|Mod as operator), [e1; e2]) ->
       let (w1, w2, t) = promote l e1 e2 in
       begin match t with
