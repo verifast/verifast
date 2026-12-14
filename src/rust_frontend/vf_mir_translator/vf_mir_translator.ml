@@ -7710,10 +7710,40 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                   in
                   (canonicalize_item_name trait_fn_name, specializer)))
 
+  (* [body_module_paths] maps the def path of each function body to the def path of its module. *)
   let compute_trait_impl_prototypes (adt_defs : Mir.adt_def_tr list)
-      traits_and_body_decls trait_impls =
+      body_module_paths traits_and_body_decls trait_impls =
     trait_impls
-    |> Util.flatmap (fun { loc = limpl; of_trait; self_ty; items } ->
+    |> Util.flatmap (fun { loc = limpl; of_trait; gen_args; self_ty; generics; items } ->
+           (* The impl's self type: a struct without type arguments, or (if [self_ty] is empty) a primitive type, taken
+              from the first generic argument of the impl's trait reference. The prototype has only the trait function's
+              type parameters, so an impl with generic parameters, or for a struct with type arguments, is not checked
+              against the trait's spec; before, the prototype's name did not match the body's, which includes the type
+              arguments. *)
+           let self_type =
+             if generics <> [] then None
+             else if self_ty <> "" then
+               match gen_args with
+               | { kind = D.Type { kind = Adt { substs = [] } } } :: _ -> Some (Ast.StructType (self_ty, []))
+               | _ -> None
+             else
+               match gen_args with
+               | { kind = D.Type t } :: _ -> (
+                   match translate_decoded_ty t limpl with
+                   | Ok tr -> (
+                       match tr.vf_ty with
+                       | Ast.ManifestTypeExpr (_, t) -> Some t
+                       | _ -> None)
+                   | Error _ -> None
+                   | exception Ast.StaticError _ -> None)
+               | _ -> None
+           in
+           match self_type with
+           | None -> []
+           | Some self_type ->
+           let item_def_ids =
+             List.map (fun ({ name; def_id } : D.trait_impl_item) -> (name, def_id)) items
+           in
            let items =
              List.map (fun ({ name } : D.trait_impl_item) -> name) items
            in
@@ -7733,8 +7763,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
              items
              |> Util.flatmap (fun item ->
                     let trait_fn_name = Printf.sprintf "%s::%s" of_trait item in
-                    let impl_fn_name =
-                      Printf.sprintf "<%s as %s>::%s" self_ty of_trait item
+                    (* The prototype must be declared under the same name, in the same module, as the impl function's
+                       body (see [translate_body] and [modularize_fn_decl]), so that the body is checked against it;
+                       [split_name] is that module and name. *)
+                    let split_name, impl_fn_name =
+                      let item_def_path = TrName.translate_def_path (List.assoc item item_def_ids) in
+                      match Hashtbl.find_opt body_module_paths item_def_path with
+                      | Some module_path ->
+                          let split_name = TrName.split_def_path module_path item_def_path in
+                          (Some split_name, snd split_name)
+                      | None ->
+                          ( None,
+                            if self_ty <> "" then Printf.sprintf "<%s as %s>::%s" self_ty of_trait item
+                            else item_def_path )
                     in
                     match
                       traits_and_body_decls
@@ -7759,13 +7800,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                                    ( lf,
                                      Ast.TypeExpr
                                        (Ast.ManifestTypeExpr
-                                          (lf, Ast.StructType (self_ty, []))) )
+                                          (lf, self_type)) )
                                in
                                let pre =
                                  Ast.LetTypeAsn
                                    ( lf,
                                      "Self",
-                                     Ast.StructType (self_ty, []),
+                                     self_type,
                                      Ast.Sep
                                        ( lf,
                                          MatchAsn
@@ -7796,7 +7837,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                                       [] ))
                            | _ -> None)
                     with
-                    | Some prototype -> [ prototype ]
+                    | Some prototype -> [ (split_name, prototype) ]
                     | None -> []))
 
   let rec translate_module (module_cpn : VfMirRd.Module.t) :
@@ -8128,8 +8169,18 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let body_decls = AstAux.sort_decls_lexically body_decls in
       let traits_and_body_decls = traits_decls @ List.map snd body_decls in
       let debug_infos = VF0.DbgInfoRustFe debug_infos in
-      let trait_impl_prototypes =
-        compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
+      let body_module_paths = Hashtbl.create 64 in
+      bodies_cpn
+      |> List.iter (fun body_cpn ->
+             Hashtbl.replace body_module_paths
+               (TrName.translate_def_path (BodyRd.def_path_get body_cpn))
+               (BodyRd.module_def_path_get body_cpn));
+      let module_trait_impl_prototypes, toplevel_trait_impl_prototypes =
+        compute_trait_impl_prototypes adt_defs body_module_paths traits_and_body_decls trait_impls
+        |> List.partition_map (fun (split_name, prototype) ->
+               match split_name with
+               | Some split_name -> Either.Left (split_name, prototype)
+               | None -> Either.Right prototype)
       in
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
@@ -8138,12 +8189,12 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let decls =
         List.map
           (modularize_decl module_imports_map)
-          (ty_alias_decls @ traits_decls @ trait_impl_prototypes @ adt_decls @ aux_decls
+          (ty_alias_decls @ traits_decls @ toplevel_trait_impl_prototypes @ adt_decls @ aux_decls
          @ adts_full_bor_content_preds @ adts_proof_obligs)
         @ ghost_decls
         @ List.map
             (modularize_fn_decl module_imports_map)
-            (body_sigs @ body_decls)
+            (module_trait_impl_prototypes @ body_sigs @ body_decls)
       in
       Ok
         ( headers,

@@ -17,6 +17,8 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -ignore_ref_creation trait_fn_elided_lifetimes.rs
+verifast -ignore_unwind_paths -ignore_ref_creation trait_fn_elided_lifetimes.rs
 begin_sequential
 cd unverified
   cd platform
@@ -67,6 +69,13 @@ cd purely_unsafe
   verifast traits0.rs
   verifast -allow_should_fail -allow_dead_code traits0_error.rs
   verifast -allow_should_fail -allow_dead_code traits0_error2.rs
+  verifast -ignore_ref_creation traits_self_method.rs
+  verifast -allow_should_fail -allow_dead_code traits_self_method_error.rs
+  verifast traits_in_module.rs
+  verifast -allow_should_fail -allow_dead_code traits_in_module_error.rs
+  verifast traits_prim_self.rs
+  verifast -allow_should_fail -allow_dead_code traits_prim_self_error.rs
+  verifast traits_generic_impl.rs
   verifast pred_fam.rs
   verifast -ignore_unwind_paths -allow_assume tree3.rs
   verifast generic_structs.rs
