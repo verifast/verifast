@@ -15,4 +15,12 @@ unsafe fn open_close(p: *mut Buf)
     //@ close_points_to(p);
 }
 
+unsafe fn open_close_same(p: *mut Buf)
+//@ req *p |-> ?b;
+//@ ens *p |-> b;
+{
+    //@ open_points_to(p);
+    //@ close_points_to(p);
+}
+
 fn main() {}
