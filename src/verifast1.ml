@@ -3217,17 +3217,35 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | _ -> t
 
   let inferred_type_typeids = Hashtbl.create 100
+  let can_resolve_inferred_lifetime obj lft =
+    match lft with
+      StaticLifetime -> true
+    | GhostTypeParam tn | BoundedGhostTypeParam (tn, _) ->
+      begin match Hashtbl.find_opt inferred_type_typeids obj with
+        Some (_, has_tparam, _) -> has_tparam tn
+      | None -> true
+      end
+    | _ -> false
   let resolve_inferred_type obj state tp =
     state := EqConstraint tp;
     match Hashtbl.find_opt inferred_type_typeids obj with
       None -> ()
-    | Some (typeid_term, resolve_func) ->
+    | Some (typeid_term, _, resolve_func) ->
       resolve_func tp
 
   let rec compatible_pointees t t0 =
     match (normalize_pointee_type t, normalize_pointee_type t0) with
       (_, Void) -> true
     | (Void, _) -> true
+    | (RustRefType (lft1, mut1, t), RustRefType (lft2, mut2, t0)) when mut1 = mut2 ->
+      let lft1 = unfold_inferred_type lft1 in
+      let lft2 = unfold_inferred_type lft2 in
+      begin match lft1, lft2 with
+        (InferredType (obj, _), lft) when can_resolve_inferred_lifetime obj lft -> ignore @@ unify_relaxed lft1 lft2
+      | (lft, InferredType (obj, _)) when can_resolve_inferred_lifetime obj lft -> ignore @@ unify_relaxed lft1 lft2
+      | _ -> ()
+      end;
+      compatible_pointees t t0
     | ((PtrType t | RustRefType (_, _, t)), (PtrType t0 | RustRefType (_, _, t0))) -> compatible_pointees t t0
     | t, t0 -> unify_relaxed t t0
   
@@ -3257,7 +3275,9 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let lft1 = unfold_inferred_type lft1 in
       let lft2 = unfold_inferred_type lft2 in
       begin match lft1, lft2 with
-        (InferredType (_, _), StaticLifetime)|(StaticLifetime, InferredType (_, _)) ->
+        (InferredType (obj, _), lft) when can_resolve_inferred_lifetime obj lft ->
+          ignore @@ unify_relaxed lft1 lft2
+      | (lft, InferredType (obj, _)) when can_resolve_inferred_lifetime obj lft ->
         ignore @@ unify_relaxed lft1 lft2
       | _ -> ()
       end;
@@ -6456,9 +6476,9 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       None ->
       let typeid_term = mk_typeid_term (Printf.sprintf "placeholder_%d" (Oo.id obj)) in
       let resolve tp = ctxt#assert_term (ctxt#mk_eq typeid_term (typeid_of_core_core l msg env tp)) in
-      Hashtbl.replace inferred_type_typeids obj (typeid_term, resolve);
+      Hashtbl.replace inferred_type_typeids obj (typeid_term, (fun tn -> List.mem_assoc (tparam_typeid_varname tn) env), resolve);
       typeid_term
-    | Some (typeid_term, _) ->
+    | Some (typeid_term, _, _) ->
       typeid_term
     end
   | tp -> static_error l (Printf.sprintf "%sTaking the typeid of type '%s' is not yet supported" (msg ()) (string_of_type tp)) None

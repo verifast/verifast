@@ -36,6 +36,7 @@ cd purely_unsafe
   verifast enum_discr.rs
   verifast -ignore_unwind_paths leftpad.rs
   verifast arrays.rs
+  verifast -ignore_unwind_paths const_ref_reborrow_and_inferred_lft.rs
   verifast -allow_assume std_thread.rs
   verifast -allow_should_fail -allow_dead_code nonmut_let_immut.rs
   verifast struct_exprs.rs

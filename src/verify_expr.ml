@@ -2150,7 +2150,8 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     cont h
 
   let is_lifetime tp =
-    match tp with
+    (* An inferred lifetime may already be resolved to a lifetime variable (see can_resolve_inferred_lifetime). *)
+    match unfold_inferred_type tp with
       StaticLifetime -> true
     | GhostTypeParam x when String.starts_with ~prefix:"'" x -> true
     | _ -> false
