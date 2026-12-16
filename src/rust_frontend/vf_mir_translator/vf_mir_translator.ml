@@ -2217,10 +2217,20 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         let Unevaluated {def; args; ty} = D.decode_mir_const constant_kind_cpn in
         let* args = ListAux.try_map (fun arg -> translate_generic_arg arg loc) args in
         begin match def, args with
+        (* With unwind paths, a call's value is a `fn_outcome`. Taking its result with `fn_outcome_result` is sound only for a
+           callee that never unwinds (on the unwinding path it gives `default_value` and skips the unwind path), as for
+           unevaluated_constant below and ub_checks: the specs of std::mem::IS_ZST and std::alloc::Layout::new
+           (bin/rust/std/lib.rsspec) say `on_unwind_ens false`, so the call itself rules out the unwinding outcome. *)
           "core::mem::SizedTypeProperties::IS_ZST", [ Mir.GenArgType ty ] ->
-          Ok (`TrTypedConstantScalar (Ast.CallExpr (loc, "std::mem::IS_ZST", [ty.Mir.vf_ty], [], [], Static)))
+          Ok (`TrTypedConstantScalar (result_of_outcome loc (Ast.CallExpr (loc, "std::mem::IS_ZST", [ty.Mir.vf_ty], [], [], Static))))
         | "core::mem::SizedTypeProperties::LAYOUT", [ Mir.GenArgType ty ] ->
-          Ok (`TrTypedConstantScalar (Ast.CallExpr (loc, "std::alloc::Layout::new", [ty.Mir.vf_ty], [], [], Static)))
+          Ok (`TrTypedConstantScalar (result_of_outcome loc (Ast.CallExpr (loc, "std::alloc::Layout::new", [ty.Mir.vf_ty], [], [], Static))))
+        (* The spec of std::mem::MAX_SLICE_LEN has no `on_unwind_ens false`: with unwind paths its result cannot be taken
+           this way, so that case is refused. *)
+        | "core::mem::SizedTypeProperties::MAX_SLICE_LEN", [ Mir.GenArgType _ ] when not TranslatorArgs.ignore_unwind_paths ->
+          Ast.static_error loc
+            "T::MAX_SLICE_LEN is supported only with -ignore_unwind_paths (the spec of std::mem::MAX_SLICE_LEN does not say on_unwind_ens false)"
+            None
         | "core::mem::SizedTypeProperties::MAX_SLICE_LEN", [ Mir.GenArgType ty ] ->
           Ok (`TrTypedConstantScalar (Ast.CallExpr (loc, "std::mem::MAX_SLICE_LEN", [ty.Mir.vf_ty], [], [], Static)))
         | _ ->
