@@ -2115,16 +2115,27 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let xs_ss_after = block_assigned_variables ss_after in
       let exit_loop h' env' cont =
         execute_branch (fun () -> check_post h' env');
-        let env =
+        (* The old_x bindings go at the front of the environment, as for the body check above:
+           lookup takes the first match, so an earlier binding named old_x (a ghost local named old_x,
+           or the old_x of an enclosing requires/ensures loop) must not hide them. *)
+        let old_xs_env =
           flatmap
+            begin fun (x, t) ->
+              if List.mem x xs then [("old_" ^ x, t)] else []
+            end
+            env
+        in
+        let env =
+          old_xs_env @
+          List.map
             begin fun (x, t) ->
               if List.mem x xs then
                 if List.mem x xs_ss_after then
-                  [(x, get_unique_var_symb_ x (List.assoc x tenv) true); ("old_" ^ x, t)]
+                  (x, get_unique_var_symb_ x (List.assoc x tenv) true)
                 else
-                  [(x, List.assoc x env'); ("old_" ^ x, t)]
+                  (x, List.assoc x env')
               else
-                [(x, t)]
+                (x, t)
             end
             env
         in

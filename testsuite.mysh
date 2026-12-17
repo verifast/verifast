@@ -544,6 +544,7 @@ cd tests
   verifast -c issue110.c
   verifast -c -allow_should_fail issue206.c
   verifast -c -allow_should_fail two_should_fails.c
+  verifast -c -allow_should_fail loop_spec_old_shadow.c
   verifast -c -allow_should_fail div_mod_negative_dividend.c
   verifast -c -allow_should_fail div.c
   verifast -c -prover z3v4.5 prod_func_ptr_chunk_ftargs_convert_provertype.c
