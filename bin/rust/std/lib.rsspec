@@ -664,7 +664,9 @@ mod ptr {
         //@ req true;
         //@ ens result == NonNull::without_provenance(addr);
         //@ on_unwind_ens false;
-        
+    }
+    
+    impl<T: ?Sized> NonNull<T> {
         unsafe fn new_unchecked(ptr: *mut T) -> NonNull<T>;
         //@ req ptr as usize != 0;
         //@ ens result.as_ptr() == ptr;
@@ -684,10 +686,6 @@ mod ptr {
         //@ req true;
         //@ ens result == self.as_ptr();
         //@ on_unwind_ens false;
-        
-    }
-    
-    impl<T: ?Sized> NonNull<T> {
         
         fn cast<U>(self: NonNull<T>) -> NonNull<U>;
         //@ req true;
