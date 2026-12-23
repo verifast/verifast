@@ -414,8 +414,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 with_context (Executing (h, env, callLoc, "Verifying function call")) $. fun () ->
                 with_context PushSubcontext $. fun () ->
                 let pre1_env = currentThreadEnv @ List.map (fun (x, x0, tp, t, t0, x1, tp1) -> (x1, t)) fparams @ funenv1 in
-                consume_asn rules [] h env [] pre1_env pre1 true real_unit $. fun _ h _ f_env _ ->
-                let (result_var1, post1) = post1 in
+                consume_asn_with_post rules [] h env [] pre1_env pre1 true real_unit $. fun _ h _ f_env _ post1' ->
+                let (result_var1, post1) = match post1' with None -> post1 | Some post1' -> post1' in
                 let (f_env, ft_env, tenv, ghostenv, env) =
                   match rt1 with
                     None -> (f_env, ft_env, tenv, ghostenv, env)
