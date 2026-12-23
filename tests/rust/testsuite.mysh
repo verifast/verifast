@@ -17,6 +17,13 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -rustc_args "-C overflow-checks=on" -allow_dead_code -allow_should_fail cfg_overflow_checks_refused.rs
+verifast -allow_dead_code -allow_should_fail cfg_overflow_checks_refused.rs
+verifast -rustc_args "-C overflow-checks=off" -allow_dead_code -allow_should_fail cfg_overflow_checks_off_refused.rs
+verifast -rustc_args "-C overflow-checks=on" -allow_dead_code cfg_overflow_checks_on.rs
+verifast -allow_dead_code cfg_overflow_checks_on.rs
+verifast -rustc_args "-C overflow-checks=off" -allow_dead_code cfg_overflow_checks_off.rs
+verifast -rustc_args "-C debug-assertions=off" -allow_dead_code cfg_overflow_checks_off.rs
 begin_sequential
 cd unverified
   cd platform

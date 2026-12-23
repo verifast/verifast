@@ -35,6 +35,7 @@ extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_interface;
+extern crate rustc_lint_defs;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
@@ -66,7 +67,7 @@ enum PreprocessMode {
 pub fn run_compiler() -> std::process::ExitCode {
     rustc_driver::catch_with_exit_code(move || {
         let mut rustc_args: Vec<_> = std::env::args().collect();
-        rustc_args.push("-Coverflow_checks=off".to_owned());
+        // Overflow checks are turned off in `CompilerCalls::config`, after the setting of the build is read.
         // We must pass -Zpolonius so that the borrowck information is computed.
         //rustc_args.push("-Zpolonius".to_owned());
         // To have MIR dump annotated with lifetimes
@@ -205,6 +206,37 @@ struct CompilerCalls {
 impl rustc_driver::Callbacks for CompilerCalls {
     // In this callback we override the mir_borrowck query.
     fn config(&mut self, config: &mut Config) {
+        // The MIR is built without overflow checks, so that `a + b` is MIR's `Add`. But `cfg(overflow_checks)` must be
+        // that of the build that is verified: rustc sets it from the session's setting (-C overflow-checks, else
+        // -C debug-assertions), which is turned off here, so it is added as a `--cfg` when the build has overflow checks.
+        let build_overflow_checks = config.opts.cg.overflow_checks.unwrap_or(config.opts.debug_assertions);
+        config.opts.cg.overflow_checks = Some(false);
+        if config.crate_cfg.iter().any(|cfg| cfg.contains("overflow_checks")) {
+            rustc_session::EarlyDiagCtxt::new(config.opts.error_format).early_fatal(
+                "a `--cfg` that names `overflow_checks` is not supported: that cfg follows -C overflow-checks",
+            );
+        }
+        if build_overflow_checks {
+            config.crate_cfg.push("overflow_checks".to_owned());
+            // rustc buffers the lint `explicit_builtin_cfgs_in_flags` for each `--cfg` that sets a builtin cfg, in the
+            // order of the `--cfg`s; ours is the last one and no other names this cfg, so its lint is the last one.
+            let earlier = config.psess_created.take();
+            config.psess_created = Some(Box::new(move |psess: &mut rustc_session::parse::ParseSess| {
+                if let Some(earlier) = earlier {
+                    earlier(psess);
+                }
+                let lint_id = rustc_lint_defs::LintId::of(rustc_lint_defs::builtin::EXPLICIT_BUILTIN_CFGS_IN_FLAGS);
+                psess.buffered_lints.with_lock(|lints| {
+                    let index = lints.iter().rposition(|lint| lint.lint_id == lint_id);
+                    match index {
+                        Some(index) => {
+                            lints.remove(index);
+                        }
+                        None => panic!("the lint of the added `--cfg overflow_checks` was not found"),
+                    }
+                });
+            }));
+        }
         match &config.file_loader {
             None => {}
             Some(loader) => todo!(),
