@@ -66,6 +66,24 @@ fn region(attrs: &[ast::Attribute], span: Span) -> Span {
 struct RemovedVisitor<'a, 'b> {
     strip: &'a rustc_expand::config::StripUnconfigured<'a>,
     removed: &'b mut Vec<Removed>,
+    refused: &'b mut Vec<Span>,
+}
+
+/// SOUNDNESS: the preprocessor tags a ghost command in a fn body with the statement `crate::VeriFast_ghost_command();`
+/// where the ghost range is. Between an attribute and the code that it is for (`#[cfg(kani)] //@ assert true;` before
+/// `return 0;`), the attribute is then that of the tag, not of the code: `#[cfg(kani)]` removes the tag, and rustc-verifast
+/// compiles the `return 0;` that real rustc removes. So a tag with an attribute is refused.
+const ATTRIBUTE_ON_GHOST_TAG: &str = "Ghost commands are not supported between an attribute and the code that it is for";
+
+/// Whether `stmt` is the preprocessor's tag `crate::VeriFast_ghost_command();`.
+fn is_ghost_command_tag(stmt: &ast::Stmt) -> bool {
+    let (ast::StmtKind::Semi(expr) | ast::StmtKind::Expr(expr)) = &stmt.kind else { return false };
+    let ast::ExprKind::Call(callee, args) = &expr.kind else { return false };
+    let ast::ExprKind::Path(None, path) = &callee.kind else { return false };
+    args.is_empty()
+        && path.segments.len() == 2
+        && path.segments[0].ident.name == rustc_span::symbol::kw::Crate
+        && path.segments[1].ident.name.as_str() == "VeriFast_ghost_command"
 }
 
 impl<'a, 'b> RemovedVisitor<'a, 'b> {
@@ -102,6 +120,9 @@ impl<'ast, 'a, 'b> Visitor<'ast> for RemovedVisitor<'a, 'b> {
         }
     }
     fn visit_stmt(&mut self, stmt: &'ast ast::Stmt) {
+        if !stmt.attrs().is_empty() && is_ghost_command_tag(stmt) {
+            self.refused.push(stmt.span);
+        }
         if !self.removes(stmt.attrs(), stmt.span, false) {
             visit::walk_stmt(self, stmt);
         }
@@ -150,8 +171,13 @@ impl<'ast, 'a, 'b> Visitor<'ast> for RemovedVisitor<'a, 'b> {
 }
 
 /// The regions that `#[cfg]` removes from the given files (those that the preprocessor read, as rustc's SourceMap has
-/// them). A file whose text does not parse as a module (e.g. one that `include!` reads as an expression) gives none.
-pub fn removed_regions<'tcx>(tcx: TyCtxt<'tcx>, files: &[Arc<rustc_span::SourceFile>]) -> Vec<Removed> {
+/// them), and the ghost command tags that have an attribute (see `ATTRIBUTE_ON_GHOST_TAG`). A file whose text does not
+/// parse as a module (e.g. one that `include!` reads as an expression) gives none.
+pub fn removed_regions<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    files: &[Arc<rustc_span::SourceFile>],
+    refused: &mut Vec<Span>,
+) -> Vec<Removed> {
     let sess = tcx.sess;
     let strip = rustc_expand::config::StripUnconfigured {
         sess,
@@ -196,7 +222,7 @@ pub fn removed_regions<'tcx>(tcx: TyCtxt<'tcx>, files: &[Arc<rustc_span::SourceF
             removed.push(Removed { span: whole_file, is_bodyless_fn: false });
             continue;
         }
-        let mut visitor = RemovedVisitor { strip: &strip, removed: &mut removed };
+        let mut visitor = RemovedVisitor { strip: &strip, removed: &mut removed, refused: &mut *refused };
         for item in &krate.items {
             visitor.visit_item(item);
         }
@@ -290,7 +316,12 @@ pub fn drop_removed_ghost_ranges<'tcx>(
     files: &[Arc<rustc_span::SourceFile>],
     ghost_ranges: &mut Vec<Box<crate::preprocessor::GhostRange>>,
 ) {
-    let removed = removed_regions(tcx, files);
+    let mut refused = Vec::new();
+    let removed = removed_regions(tcx, files, &mut refused);
+    for span in &refused {
+        tcx.dcx().struct_span_err(*span, ATTRIBUTE_ON_GHOST_TAG).emit();
+    }
+    tcx.dcx().abort_if_errors();
     let region_of = |span: Span, end_of_preceding_token: Option<BytePos>| {
         removed.iter().position(|r| r.holds(span, end_of_preceding_token))
     };
