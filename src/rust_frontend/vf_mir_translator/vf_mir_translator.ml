@@ -244,6 +244,9 @@ module Mir = struct
     full_bor_content : Ast.decl option;
     proof_obligs : Ast.decl list;
     delayed_proof_obligs : (adt_def_tr list -> Ast.decl) list;
+    (* An ADT of this crate without a Drop impl whose fields, of every variant, have types without drop glue
+       (type_is_trivially_droppable): no value of the type, for any type arguments, has drop glue. *)
+    drop_free : bool;
   }
 end
 
@@ -1937,6 +1940,22 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
 
   module TranslatorArgs = Args
 
+  (* Whether a value of the type has no drop glue: dropping it does nothing, frees nothing and cannot panic. *)
+  let rec type_is_trivially_droppable = function
+    | Ast.ManifestTypeExpr
+        ( _,
+          ( Int (_, _)
+          | RustRefType _ | PtrType _ | Bool | Float | Double | LongDouble ) )
+    | Ast.PtrTypeExpr (_, _)
+    | Ast.RustRefTypeExpr (_, _, _, _) ->
+        true
+    | Ast.StructTypeExpr
+        (_, Some ("std::ptr::NonNull" | "std::marker::PhantomData"), _, _, _) ->
+        true
+    | Ast.ConstructedTypeExpr (_, "std::option::Option", [ arg ]) ->
+        type_is_trivially_droppable arg
+    | _ -> false
+
   module TrBody (Args : sig
     val var_id_trs_map_ref : var_id_trs_map ref
     val ghost_stmts : Ast.stmt list
@@ -2320,6 +2339,16 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       | FnCallResult of Ast.expr
       | FnCallOutcome of Ast.expr (* 'returning(result)' or 'unwinding' *)
 
+    (* Whether dropping a value of the type does nothing: type_is_trivially_droppable, or an ADT of this crate that is
+       drop_free (no Drop impl, no field with drop glue). *)
+    let type_is_drop_free (ty : Ast.type_expr) =
+      type_is_trivially_droppable ty
+      ||
+      match ty with
+      | Ast.StructTypeExpr (_, Some name, None, [], _) ->
+          List.exists (fun (d : Mir.adt_def_tr) -> d.name = name && d.drop_free) Args.body_tr_defs_ctx.adt_defs
+      | _ -> false
+
     let translate_fn_call_rexpr (callee_cpn : OperandRd.t)
         (args_cpn : OperandRd.t list) (call_loc : Ast.loc) (fn_loc : Ast.loc)
         (ghost_generic_arg_list_opt_cpn : OptionRd.t) =
@@ -2563,6 +2592,29 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       (`TrFnCallRExpr
                         (Printf.sprintf "Invalid (generic) arg(s) for %s"
                            fn_name)))
+            (* `o.unwrap_or(d)` and `o.ok_or(e)` drop d (e) when o is Some. The specs in std/lib.rsspec take its ownership and
+               allow an unwind, as its drop can panic. If its type has no drop glue, dropping it does nothing: then the call
+               is its value, std::option::unwrap_or_value (ok_or_value), which needs nothing and does not unwind. *)
+            | "std::option::Option::<T>::unwrap_or"
+              when (match substs with
+                    | [ Mir.GenArgType t ] -> type_is_drop_free t.vf_ty
+                    | _ -> false) ->
+                let [ arg1; arg2 ] = args in
+                Ok
+                  ( tmp_rvalue_binders,
+                    FnCallResult
+                      (Ast.CallExpr
+                         (fn_loc, "std::option::unwrap_or_value", [], [], [ LitPat arg1; LitPat arg2 ], Static)) )
+            | "std::option::Option::<T>::ok_or"
+              when (match substs with
+                    | [ _; Mir.GenArgType e ] -> type_is_drop_free e.vf_ty
+                    | _ -> false) ->
+                let [ arg1; arg2 ] = args in
+                Ok
+                  ( tmp_rvalue_binders,
+                    FnCallResult
+                      (Ast.CallExpr
+                         (fn_loc, "std::option::ok_or_value", [], [], [ LitPat arg1; LitPat arg2 ], Static)) )
             | "std::ptr::null_mut" ->
                 Ok
                   ( [],
@@ -4197,21 +4249,6 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         ty_asns
     in
     Ok (AstAux.list_to_sep_conj (List.map (fun asn -> (loc, asn)) ty_asns) None)
-
-  let rec type_is_trivially_droppable = function
-    | Ast.ManifestTypeExpr
-        ( _,
-          ( Int (_, _)
-          | RustRefType _ | PtrType _ | Bool | Float | Double | LongDouble ) )
-    | Ast.PtrTypeExpr (_, _)
-    | Ast.RustRefTypeExpr (_, _, _, _) ->
-        true
-    | Ast.StructTypeExpr
-        (_, Some ("std::ptr::NonNull" | "std::marker::PhantomData"), _, _, _) ->
-        true
-    | Ast.ConstructedTypeExpr (_, "std::option::Option", [ arg ]) ->
-        type_is_trivially_droppable arg
-    | _ -> false
 
   let gen_adt_drop_proof_oblig (adt_defs : Mir.adt_def_tr list)
       (adt_def_loc : Ast.loc) (adt_name : string) (tparams : (string * Ast.tparam_bounds_expr) list)
@@ -7506,6 +7543,13 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                full_bor_content;
                proof_obligs;
                delayed_proof_obligs;
+               drop_free =
+                 is_local
+                 && (not (implements_drop_get adt_def_cpn))
+                 && List.for_all
+                      (fun (v : Mir.variant_def_tr) ->
+                        List.for_all (fun (fd : Mir.field_def_tr) -> type_is_trivially_droppable fd.ty.vf_ty) v.fields)
+                      variants;
              })
 
   (** Checks for the existence of a lemma for proof obligation in ghost code.

@@ -1540,9 +1540,17 @@ mod option {
     lem end_ref_Option_Some<T>(p: *Option<T>);
         req ref_initialized::<Option<T>>(p) &*& ref_end_token(p, ?x, ?f) &*& [f]Option_Some::<T>(p);
         ens [f]Option_Some::<T>(x) &*& ref_initialized::<T>(Option_Some_0_ptr(p));
-    
+
+    // The values of `o.unwrap_or(d)` and `o.ok_or(e)` (std's bodies: `match self { Some(x) => x, None => default }` and
+    // `match self { Some(v) => Ok(v), None => Err(err) }`). The MIR translator makes such a call this value when the type of
+    // d (e) has no drop glue (type_is_trivially_droppable, or an ADT of the crate that is drop_free): then dropping it does nothing and cannot panic.
+    fix unwrap_or_value<T>(o: Option<T>, d: T) -> T { match o { Option::None => d, Option::Some(v) => v } }
+    fix ok_or_value<T, E>(o: Option<T>, e: E) -> std::result::Result<T, E> {
+        match o { Option::None => std::result::Result::Err(e), Option::Some(v) => std::result::Result::Ok(v) }
+    }
+
     @*/
-    
+
     impl<T> Option<T> {
     
         fn is_some<'a>(self: &'a Option<T>) -> bool;
@@ -1555,20 +1563,26 @@ mod option {
         //@ ens *self |-> Option::None &*& result == v;
         //@ on_unwind_ens false;
         
+        // The body is `match self { Some(x) => x, None => default }`. For Some, `default` is dropped: that needs its
+        // ownership (as for mem::drop), and the drop can panic; then the call unwinds. The returned x is not dropped then (it
+        // leaks), so whoever holds the ownership of self keeps a valid one. For None nothing is dropped. (When T has no drop
+        // glue, the MIR translator does not use this spec: see unwrap_or_value above.)
         fn unwrap_or(self: Option<T>, default: T) -> T;
-        //@ req true;
-        //@ ens result == match self { Option::None => default, Option::Some(v) => v };
-        //@ on_unwind_ens false;
+        //@ req thread_token(?t) &*& <T>.own(t, default);
+        //@ ens thread_token(t) &*& match self { Option::None => result == default &*& <T>.own(t, default), Option::Some(v) => result == v };
+        //@ on_unwind_ens thread_token(t) &*& self != Option::None;
         
         fn unwrap_unchecked(self: Option<T>) -> T;
         //@ req self == Option::Some(?v);
         //@ ens result == v;
         //@ on_unwind_ens false;
         
+        // The body is `match self { Some(v) => Ok(v), None => Err(err) }`. For Some, `err` is dropped: as for unwrap_or
+        // above, with E (and ok_or_value).
         fn ok_or<E>(self: Option<T>, err: E) -> std::result::Result<T, E>;
-        //@ req true;
-        //@ ens result == match self { Option::None => std::result::Result::Err(err), Option::Some(v) => std::result::Result::Ok(v) };
-        //@ on_unwind_ens false;
+        //@ req thread_token(?t) &*& <E>.own(t, err);
+        //@ ens thread_token(t) &*& match self { Option::None => result == std::result::Result::Err(err) &*& <E>.own(t, err), Option::Some(v) => result == std::result::Result::Ok(v) };
+        //@ on_unwind_ens thread_token(t) &*& self != Option::None;
         
         fn unwrap(self: Option<T>) -> T;
         //@ req true;
