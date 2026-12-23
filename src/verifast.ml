@@ -2546,6 +2546,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 (lems, ((p, i), (l, predinst_tparams, xs, body))::predinsts, localpreds, localpredinsts, typedecls)
               end
             | Func (l, Lemma(auto, trigger), tparams_with_bounds, rt, fn, xs, nonghost_callers_only, (functype_opt, None), contract_opt, terminates, Some body, is_virtual, overrides) ->
+              (* A local lemma is proved under the assumptions of the current path, but an autolemma is registered for the whole program. *)
+              if auto then static_error l "An autolemma cannot be declared inside a function body. Declare it outside the function, or call a lemma that is not an autolemma." None;
               if List.mem_assoc fn funcmap || List.mem_assoc fn lems then static_error l "Duplicate function name." None;
               if List.mem_assoc fn tenv then static_error l "Local lemma name hides existing local variable name." None;
               let fterm = get_unique_var_symb fn (PtrType Void) in
