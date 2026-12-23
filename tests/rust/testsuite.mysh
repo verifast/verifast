@@ -37,6 +37,8 @@ cd purely_unsafe
   verifast -ignore_unwind_paths leftpad.rs
   verifast arrays.rs
   verifast -allow_assume std_thread.rs
+  verifast -allow_should_fail -allow_dead_code fn_ptr_nested_ens.rs
+  verifast fn_ptr_nested_ens_ok.rs
   verifast -allow_should_fail -allow_dead_code nonmut_let_immut.rs
   verifast struct_exprs.rs
   verifast scalars.rs
