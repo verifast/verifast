@@ -149,6 +149,92 @@ const VF_SYNTHETIC_FIRST_TOKENS_LEN: u32 = VF_SYNTHETIC_FIRST_TOKENS.len() as u3
 const VF_GHOST_CMD_TAG: &str = "crate::VeriFast_ghost_command();";
 const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
 
+/// SOUNDNESS: for rustc without VeriFast, the ghost command tags are not there. Going by the tokens of the preprocessed
+/// text `output`, the tags that are refused, with why:
+/// - in the arguments of a macro or of an attribute, or in a pattern of a macro_rules: which tokens there are can matter
+///   (`wrap! { #[cfg(kani)] //@ assert true; { return 0; } }`: the macro's output has the attribute on the tag, so the
+///   block that rustc removes is compiled),
+/// - that follow an attribute: the attribute would be that of the tag instead of that of the code after it.
+/// Each is given as (position in the text that rustc sees, which has CRLF as LF; length; message).
+pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
+    use rustc_lexer::TokenKind;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Group {
+        Code,
+        Opaque,     // The arguments of a macro or of an attribute, or a pattern of a macro_rules
+        MacroRules, // The rules of a macro_rules
+    }
+    // Idents that are not the name of a macro if a `!` follows. (As a raw identifier, they can be.)
+    const KEYWORDS: [&str; 13] =
+        ["if", "return", "match", "while", "in", "break", "else", "let", "mut", "as", "move", "const", "yield"];
+    // rustc's position of output offset `offset`: rustc reads `\r\n` as `\n`.
+    let rustc_pos = |offset: usize| (offset - output[..offset].matches("\r\n").count()) as u32;
+    let mut errors = Vec::new();
+    let mut groups: Vec<(Group, bool)> = Vec::new(); // With whether the group is that of an attribute
+    // The last three tokens, not counting whitespace and comments; whether the last one is a name.
+    let mut last: [&str; 3] = ["", "", ""];
+    let mut last_is_name = [false; 3];
+    let mut after_attribute = false;
+    let mut pos = rustc_lexer::strip_shebang(output).unwrap_or(0);
+    for token in rustc_lexer::tokenize(&output[pos..], rustc_lexer::FrontmatterAllowed::No) {
+        let start = pos;
+        pos += token.len as usize;
+        let text = &output[start..pos];
+        match token.kind {
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => continue,
+            _ => {}
+        }
+        if text == "crate" && output[start..].starts_with(VF_GHOST_CMD_TAG) {
+            let message = if groups.iter().any(|(group, _)| *group == Group::Opaque)
+                || groups.last().is_some_and(|(group, _)| *group == Group::MacroRules)
+            {
+                Some("Ghost commands are not supported in the arguments of a macro")
+            } else if after_attribute {
+                Some("Ghost commands are not supported between an attribute and the code that it is for")
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                errors.push((rustc_pos(start), VF_GHOST_CMD_TAG_LEN, message));
+            }
+        }
+        after_attribute = false;
+        match text {
+            "(" | "[" | "{" => {
+                let is_attribute = text == "[" && (last[2] == "#" || (last[1] == "#" && last[2] == "!"));
+                // In the rules of a macro, the name of another one can be `${concat(..)}` or a repetition such as `$($x)*`.
+                let is_macro = last[2] == "!" && (last_is_name[1] || matches!(last[1], "}" | "*" | "+" | "?"));
+                let is_macro_rules = last_is_name[2] && last[1] == "!" && last[0] == "macro_rules";
+                let is_decl_macro = last_is_name[2] && last[1] == "macro";
+                let group = match groups.last() {
+                    Some((Group::MacroRules, _)) => {
+                        if last[1] == "=" && last[2] == ">" { Group::Code } else { Group::Opaque }
+                    }
+                    _ if is_macro_rules => Group::MacroRules,
+                    _ if is_attribute || is_macro || is_decl_macro => Group::Opaque,
+                    _ => Group::Code,
+                };
+                groups.push((group, is_attribute));
+            }
+            ")" | "]" | "}" => {
+                if let Some((_, is_attribute)) = groups.pop() {
+                    after_attribute = is_attribute;
+                }
+            }
+            _ => {}
+        }
+        last = [last[1], last[2], text];
+        let is_name = match token.kind {
+            // The variable of a macro can have a keyword as its name, as in `$match! { .. }`.
+            TokenKind::Ident => last[1] == "$" || !KEYWORDS.contains(&text),
+            TokenKind::RawIdent => true,
+            _ => false,
+        };
+        last_is_name = [last_is_name[1], last_is_name[2], is_name];
+    }
+    errors
+}
+
 pub fn preprocess(
     input: &str,
     read_only: bool,

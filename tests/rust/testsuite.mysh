@@ -33,8 +33,13 @@ verifast -allow_dead_code -allow_should_fail cfg_removed/after_while.rs
 !verifast -allow_dead_code cfg_removed_attr_ghost_refused.rs
 !verifast -allow_dead_code cfg_removed/attr_block.rs
 !verifast -allow_dead_code cfg_removed/attr_let.rs
+!verifast -allow_dead_code cfg_removed/macro_args_tt.rs
+!verifast -allow_dead_code cfg_removed/macro_args_block.rs
+!verifast -allow_dead_code cfg_removed/macro_args_nested.rs
+!verifast -allow_dead_code cfg_removed/macro_args_plain.rs
 begin_sequential
 rustc --edition 2021 --crate-type proc-macro cfg_removed/strip_cfg.rs --out-dir cfg_removed/target
+!verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_attr_macro_refused.rs
 !verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_disagree_mod.rs
 !verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_disagree_fn.rs
 end_sequential
