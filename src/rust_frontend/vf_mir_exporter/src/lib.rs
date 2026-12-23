@@ -32,13 +32,17 @@ extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_borrowck;
 extern crate rustc_driver;
+extern crate rustc_errors;
+extern crate rustc_expand;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_interface;
 extern crate rustc_middle;
+extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
 
+mod cfg_removed;
 mod hir_utils;
 mod preprocessor;
 
@@ -133,6 +137,7 @@ impl SourceFiles {
         &mut self,
         all_directives: &mut Vec<Box<preprocessor::GhostRange>>,
         all_ghost_ranges: &mut Vec<Box<preprocessor::GhostRange>>,
+        files_with_ghost_ranges: &mut Vec<std::sync::Arc<rustc_span::SourceFile>>,
         sm: &rustc_span::source_map::SourceMap,
     ) {
         let mut source_files = core::mem::replace(&mut self.source_files, Vec::new());
@@ -140,6 +145,9 @@ impl SourceFiles {
             let filename = rustc_span::FileName::Real(sm.path_mapping().to_real_filename(sm.working_dir(), &*source_file.path));
             let rustc_source_file = sm.get_source_file(&filename).unwrap();
             let start_pos = rustc_source_file.start_pos;
+            if !source_file.ghost_ranges.is_empty() {
+                files_with_ghost_ranges.push(rustc_source_file.clone());
+            }
             for mut directive in source_file.directives.drain(..) {
                 directive.set_span(start_pos);
                 all_directives.push(directive);
@@ -273,11 +281,16 @@ impl rustc_driver::Callbacks for CompilerCalls {
         let mut vf_mir_capnp_builder = vf_mir_builder::VfMirCapnpBuilder::new(tcx);
         let mut directives = Vec::new();
         let mut ghost_ranges = Vec::new();
+        let mut files_with_ghost_ranges = Vec::new();
         self.source_files.lock().unwrap().export_data(
             &mut directives,
             &mut ghost_ranges,
+            &mut files_with_ghost_ranges,
             tcx.sess.source_map(),
         );
+        // The ghost ranges in code that `#[cfg]` removes belong to no compiled item: they are dropped here, before anything
+        // else sees them (see cfg_removed).
+        cfg_removed::drop_removed_ghost_ranges(tcx, &files_with_ghost_ranges, &mut ghost_ranges);
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {

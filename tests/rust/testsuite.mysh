@@ -17,6 +17,12 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -allow_dead_code cfg_removed_ghost.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_next_fn_refused.rs
+verifast -allow_dead_code cfg_removed_two_defs.rs
+verifast -rustc_args "--cfg kani" -allow_dead_code cfg_removed_two_defs.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_two_defs_refused.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_mod_pred_refused.rs
 begin_sequential
 cd unverified
   cd platform
