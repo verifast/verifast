@@ -4700,13 +4700,26 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           (PredNameExpr (l, g), PredType (tparams, ts, inputParamCount, inductiveness), None)
         | None -> static_error l "No such predicate." None
       end
+    | CallExpr (l, "#wrapping_result", [], [], [LitPat (Operation (lo, (Add | Sub | Mul), [_; _]) as e)], Static) when is_rust ->
+      (* Emitted by the MIR translator for `intrinsics::wrapping_add(a, b)` (also sub, mul; rustc lowers them to Add, Sub, Mul) and
+         for the integer methods `wrapping_add` etc.: `a + b` wrapped to the type of a and b. Evaluated without an overflow check
+         (see eval_core_cps0). Internal form: TruncatingExpr (l, TruncatingExpr (l, w)), w the WOperation. Only this case makes it:
+         the TruncatingExpr case below turns a written `truncating truncating e` into one TruncatingExpr. *)
+      let (w, t, _) = check e in
+      begin match w, unfold_inferred_type t with
+        WOperation (_, (Add | Sub | Mul), [_; _], Int (_, _)), (Int (_, _) as t) -> (TruncatingExpr (l, TruncatingExpr (l, w)), t, None)
+      | _ -> static_error lo "A wrapping operator applies only to integers." None
+      end
     | TruncatingExpr (l, e) ->
       let (w, t, _) = check e in
       begin match t with
         Int (_, _) -> ()
       | _ -> static_error l "Keyword 'truncating' applies only to expressions of integer type" None
       end;
-      (TruncatingExpr (l, w), t, None)
+      begin match w with
+        TruncatingExpr _ -> (w, t, None) (* Truncating twice is truncating once; the nested form is internal (above). *)
+      | _ -> (TruncatingExpr (l, w), t, None)
+      end
     | Operation (l, (MinValue tp | MaxValue tp as operator), []) ->
       (WOperation (l, operator, [], tp), tp, None)
     | Operation (l, (Eq | Neq as operator), [e1; e2]) -> 
@@ -8710,6 +8723,28 @@ let check_if_list_is_defined () =
       | _ -> ()
       end;
       cont state v
+    | TruncatingExpr (l, TruncatingExpr (_, WOperation (lo, (Add | Sub | Mul as op), ([e1; e2] as es), (Int (_, _) as t)))) when is_rust ->
+      (* A wrapping operator (see check_expr, #wrapping_result): v = a op b if that is in the type's range, else v wrapped to the
+         range. For Add and Sub, v is within one wrap of the range (both operands are in it), so the wrapped value is v - M or
+         v + M, M = 2^width, exactly. For Mul it can be further away: then it is some value of the type (the wrapped one is one of
+         them). Never an overflow. *)
+      evs state es $. fun state [v1; v2] ->
+      let v = eval_op lo env false op e1 v1 e2 v2 t None in
+      let min, max = limits_of_type t in
+      let in_range = ctxt#mk_and (ctxt#mk_le min v) (ctxt#mk_le v max) in
+      begin match op with
+        Mul ->
+        if ctxt#query in_range then cont state v else begin
+          let w = get_unique_var_symb "wrapped_result" t in
+          assume_bounds w t;
+          cont state (ctxt#mk_ifthenelse in_range v w)
+        end
+      | _ ->
+        let m = ctxt#mk_add (ctxt#mk_sub max min) (ctxt#mk_intlit 1) in
+        cont state
+          (ctxt#mk_ifthenelse in_range v
+            (ctxt#mk_ifthenelse (ctxt#mk_lt max v) (ctxt#mk_sub v m) (ctxt#mk_add v m)))
+      end
     | TruncatingExpr (l, WOperation (lo, op, ([e1; e2] as es), t)) ->
       evs state es $. fun state [v1; v2] -> cont state (eval_op l env true op e1 v1 e2 v2 t ass_term)
     | WOperation (l, op, ([e1; e2] as es), t) ->

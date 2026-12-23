@@ -16,6 +16,8 @@ verifast -allow_should_fail -allow_dead_code lemma_without_body.rs
 verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
+verifast -allow_dead_code wrapping_intrinsics.rs
+verifast -allow_dead_code -allow_should_fail wrapping_intrinsics_refused.rs
 verifast use_decls_in_modules.rs
 begin_sequential
 cd unverified
