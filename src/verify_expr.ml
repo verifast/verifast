@@ -21,6 +21,16 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
   
   include CheckFile_Assertions(CheckFileArgs)
   
+  (* The variable whose value an assignment to `e` changes, if `e` is a variable or a field of a struct value held in a
+     variable (`s.f`, `s.f.g`). Assigning to a field of such a struct changes the value of the variable, so a loop
+     whose body assigns `s.f` modifies `s`. *)
+  let rec lvalue_root_var e =
+    match e with
+      Var (_, x) | WVar (_, x, _) -> Some x
+    | Select (_, e, _) | WSelect (_, e, _, _, _, _, _) -> lvalue_root_var e
+    | _ -> None
+  let lvalue_assigned_variables e =
+    match lvalue_root_var e with Some x -> [x] | None -> []
   let rec block_assigned_variables ss =
     match ss with
       [] -> []
@@ -50,11 +60,30 @@ module VerifyExpr(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | WidenedParameterArgument e -> expr_assigned_variables e
     | AddressOf (l, e) -> expr_assigned_variables e
     | AssignExpr (l, (Var (_, x) | WVar (_, x, _)), _, e) -> [x] @ expr_assigned_variables e
-    | AssignExpr (l, e1, _, e2) -> expr_assigned_variables e1 @ expr_assigned_variables e2
+    | AssignExpr (l, e1, _, e2) -> lvalue_assigned_variables e1 @ expr_assigned_variables e1 @ expr_assigned_variables e2
     | AssignOpExpr (l, (Var (_, x) | WVar (_, x, _)), op, e, _) -> [x] @ expr_assigned_variables e
-    | AssignOpExpr (l, e1, op, e2, _) -> expr_assigned_variables e1 @ expr_assigned_variables e2
+    | AssignOpExpr (l, e1, op, e2, _) -> lvalue_assigned_variables e1 @ expr_assigned_variables e1 @ expr_assigned_variables e2
     | WAssignOpExpr (l, (Var (_, x) | WVar (_, x, _)), _, e, _) -> [x] @ expr_assigned_variables e
-    | WAssignOpExpr (l, e1, _, e2, _) -> expr_assigned_variables e1 @ expr_assigned_variables e2
+    | WAssignOpExpr (l, e1, _, e2, _) -> lvalue_assigned_variables e1 @ expr_assigned_variables e1 @ expr_assigned_variables e2
+    (* An assignment can be nested in any evaluated expression that has subexpressions, e.g. a struct literal
+       `S { a: x = 5 }` or `_Generic(0, int: (x = 5))`. (`sizeof e` does not evaluate `e`, so it is left out.) *)
+    | Select (l, e, f) -> expr_assigned_variables e
+    | WSelect (l, e, _, _, _, _, _) -> expr_assigned_variables e
+    | WReadInductiveField (l, e, _, _, _, _, _, _) -> expr_assigned_variables e
+    | WReadArray (l, ea, _, ei) -> expr_assigned_variables ea @ expr_assigned_variables ei
+    | InitializerList (l, es) -> flatmap (fun (_, e) -> expr_assigned_variables e) es
+    | GenericExpr (l, e, cs, d) ->
+      expr_assigned_variables e @ flatmap (fun (_, e) -> expr_assigned_variables e) cs @ (match d with None -> [] | Some e -> expr_assigned_variables e)
+    | ArrayLengthExpr (l, e) -> expr_assigned_variables e
+    | Typeid (l, e) -> expr_assigned_variables e
+    | WFunPtrCall (l, e, _, es) -> flatmap expr_assigned_variables (e::es)
+    | WFunCall (l, _, _, es, _) -> flatmap expr_assigned_variables es
+    | NewObject (l, _, es, _) -> flatmap expr_assigned_variables es
+    | CxxConstruct (l, _, _, es) | WCxxConstruct (l, _, _, es) -> flatmap expr_assigned_variables es
+    | CxxNew (l, _, Some e) | WCxxNew (l, _, Some e) -> expr_assigned_variables e
+    | CxxDelete (l, e) -> expr_assigned_variables e
+    | CxxLValueToRValue (l, e) | CxxDerivedToBase (l, e, _) -> expr_assigned_variables e
+    | ProverTypeConversion (_, _, e) | Unbox (e, _) -> expr_assigned_variables e
     | CommaExpr (l, e1, e2) -> expr_assigned_variables e1 @ expr_assigned_variables e2
     | InstanceOfExpr(_, e, _) -> expr_assigned_variables e
     | SliceExpr (l, p1, p2) -> flatmap (function Some (LitPat e) -> expr_assigned_variables e | _ -> []) [p1; p2]

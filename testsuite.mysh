@@ -495,6 +495,7 @@ cd tests
   verifast -c generic_points_to.c
   verifast -c struct_points_to.c
   verifast -c -allow_should_fail loop_cond_assigned_vars.java
+  verifast -c -allow_should_fail -allow_dead_code loop_assigned_fields.c
   verifast -c -prover z3v4.5 generic_points_to.c
   verifast -c -fno-strict-aliasing -uppercase_type_params_carry_typeid generic_structs.c
   verifast -c -fno-strict-aliasing -uppercase_type_params_carry_typeid -prover z3v4.5 generic_structs.c
