@@ -152,9 +152,33 @@ impl SourceFiles {
     }
 }
 
+/// The directories that rustc reads the Rust library sources from, if they are installed: the sources of the standard
+/// library (`$sysroot/lib/rustlib/src/rust`, the `rust-src` component) and of the compiler
+/// (`$sysroot/lib/rustlib/rustc-src/rust`, the `rustc-dev` component), as rustc found them in the sysroot for this
+/// session, with symbolic links resolved.
+fn library_source_dirs(opts: &rustc_session::config::Options) -> Vec<std::path::PathBuf> {
+    [&opts.real_rust_source_base_dir, &opts.real_rustc_dev_source_base_dir]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect()
+}
+
+/// Whether `path` is a file of the Rust library sources, i.e. it is in one of `library_source_dirs`. The paths are
+/// compared with symbolic links resolved and by whole components, not by their text, so a user file is never taken for
+/// a library file because of the name of a directory it is in. A path that cannot be resolved is not a library file.
+fn is_library_source(library_source_dirs: &[std::path::PathBuf], path: &std::path::Path) -> bool {
+    match path.canonicalize() {
+        Ok(path) => library_source_dirs.iter().any(|dir| path.starts_with(dir)),
+        Err(_) => false,
+    }
+}
+
 struct FileLoader {
     read_only: bool,
     source_files: &'static std::sync::Mutex<SourceFiles>,
+    /// See `library_source_dirs`.
+    library_source_dirs: Vec<std::path::PathBuf>,
 }
 
 impl rustc_span::source_map::FileLoader for FileLoader {
@@ -169,9 +193,10 @@ impl rustc_span::source_map::FileLoader for FileLoader {
     fn read_file(&self, path: &std::path::Path) -> std::io::Result<String> {
         trace!("FileLoader::read_file({:?})", path);
         let contents = std::fs::read_to_string(&path)?;
-        // Apparently, if the Rust library sources are installed, rustc reads them.
-        // For now, this nasty hack skips those files. TODO: Find a way to keep rustc from reading dependencies' source files.
-        if path.to_string_lossy().contains("toolchains") {
+        // If the Rust library sources are installed, rustc reads them (e.g. for diagnostics). They are not preprocessed.
+        // Every other file is, wherever it is, so that its specs are read. TODO: Find a way to keep rustc from reading
+        // dependencies' source files.
+        if is_library_source(&self.library_source_dirs, path) {
             Ok(contents)
         } else {
             let mut directives = Vec::new();
@@ -213,6 +238,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
             config.file_loader = Some(Box::from(FileLoader {
                 read_only: self.preprocess_mode == PreprocessMode::PreprocessReadOnly,
                 source_files: self.source_files,
+                library_source_dirs: library_source_dirs(&config.opts),
             }));
         }
 
