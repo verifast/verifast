@@ -147,6 +147,74 @@ lem read_own_write_local() -> i32
     }
     return old_x;
 }
+
+pred pv(v: i32) = true;
+
+// `req` may not bind a pattern variable named old_x when the loop assigns x: in `ens`, old_x would mean the loop's own
+// old_x where it is checked (at the end of the pass) but the pattern variable's value (here 5) where it is assumed (after
+// the loop). Such a pattern variable is refused. Before, this lemma verified and proved `false` (master too).
+lem pattern_variable_old_in_lemma()
+    req true;
+    ens false;
+{
+    let x = 0;
+    close pv(5);
+    while x < 3
+        req pv(?old_x) &*& 0 <= x &*& x <= 3; //~should_fail
+        ens pv(_) &*& x == 3 &*& old_x <= 3;
+        decreases 3 - x;
+    {
+        x = x + 1;
+    }
+    open pv(_);
+}
+
+// A pattern variable with another name is fine.
+lem pattern_variable_other_name_in_lemma()
+    req true;
+    ens true;
+{
+    let x = 0;
+    close pv(5);
+    while x < 3
+        req pv(?v) &*& 0 <= x &*& x <= 3;
+        ens pv(v) &*& x == 3 &*& old_x <= 3;
+        decreases 3 - x;
+    {
+        x = x + 1;
+    }
+    open pv(_);
+}
 @*/
+
+// The same in real code: before, never() was reached at run time (master too).
+unsafe fn pattern_variable_old()
+//@ req thread_token(?t);
+//@ ens thread_token(t);
+{
+    let mut x: i32 = 0;
+    //@ close pv(5);
+    loop {
+        /*@ req thread_token(t) &*& pv(?old_x) &*& 0 <= x &*& x <= 3; ens thread_token(t) &*& pv(_) &*& x == 3 &*& old_x <= 3; @*/ //~should_fail
+        if x >= 3 { break; }
+        x = x + 1;
+    }
+    never();
+    //@ open pv(_);
+}
+
+unsafe fn pattern_variable_other_name()
+//@ req thread_token(?t);
+//@ ens thread_token(t);
+{
+    let mut x: i32 = 0;
+    //@ close pv(5);
+    loop {
+        /*@ req thread_token(t) &*& pv(?v) &*& 0 <= x &*& x <= 3; ens thread_token(t) &*& pv(v) &*& x == 3 &*& old_x <= 3; @*/
+        if x >= 3 { break; }
+        x = x + 1;
+    }
+    //@ open pv(_);
+}
 
 fn main() {}

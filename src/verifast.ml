@@ -2092,6 +2092,17 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         xs;
       let (pre, tenv') = check_asn (pn,ilist) tparams tenv pre in
       let old_xs_tenv = List.map (fun x -> ("old_" ^ x, List.assoc x tenv)) xs in
+      (* `requires` is checked without the loop's own `old_x`, so it could bind a pattern variable of the same name. The
+         loop's `ensures` would then mean the loop's old_x where it is checked (at the end of the pass) but the pattern
+         variable's value where it is assumed (after the loop). Such a pattern variable is refused, as for any other
+         pattern variable that hides a variable in scope. *)
+      List.iter
+        begin fun x ->
+          let old_name = "old_" ^ x in
+          if List.mem_assoc old_name tenv' && not (List.mem_assoc old_name tenv) then
+            static_error (expr_loc pre) (Printf.sprintf "Pattern variable '%s' hides the loop's own %s of variable '%s'." old_name old_name x) None
+        end
+        xs;
       (* Inside the loop, `old_x` names the loop's own binding (x at the start of the pass), and the pattern variables of
          `requires` name their values at the start of the pass. The body may not assign them: an assignment adds a binding in
          front of the loop's own one, so removing the loop's bindings by name at the back edge (and choosing the bindings on

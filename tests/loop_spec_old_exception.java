@@ -93,4 +93,40 @@ class Test {
     }
     return x;
   }
+
+  // `requires` may not bind a pattern variable named old_x when the loop assigns x (see ../loop_spec_old_exits.c).
+  // Before, `old_x <= 3` was assumed about 5 after the loop, and the false assert verified (master too).
+  static void pattern_variable_old()
+  //@ requires true;
+  //@ ensures true;
+  {
+    int x = 0;
+    //@ close pv(5);
+    while (x < 3)
+    //@ requires pv(?old_x) &*& 0 <= x &*& x <= 3; //~ should_fail
+    //@ ensures pv(_) &*& x == 3 &*& old_x <= 3;
+    {
+      x = x + 1;
+    }
+    //@ assert false;
+    //@ open pv(_);
+  }
+
+  // A pattern variable with another name is fine.
+  static void pattern_variable_other_name()
+  //@ requires true;
+  //@ ensures true;
+  {
+    int x = 0;
+    //@ close pv(5);
+    while (x < 3)
+    //@ requires pv(?v) &*& 0 <= x &*& x <= 3;
+    //@ ensures pv(v) &*& x == 3 &*& old_x <= 3;
+    {
+      x = x + 1;
+    }
+    //@ open pv(_);
+  }
 }
+
+//@ predicate pv(int v) = true;

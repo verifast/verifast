@@ -315,3 +315,39 @@ void old_after_loop()
   }
   //@ assert old_x == 0; //~ should_fail
 }
+
+// `requires` may not bind a pattern variable named old_x when the loop assigns x: in `ensures`, old_x would mean the
+// loop's own old_x where it is checked (at the end of the pass) but the pattern variable's value (here 5) where it is
+// assumed (after the loop). Such a pattern variable is refused. Before, `old_x <= 3` was assumed about 5 and never()
+// was reached at run time (master too).
+void pattern_variable_old()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  //@ close pv(5);
+  while (x < 3)
+  //@ requires pv(?old_x) &*& 0 <= x &*& x <= 3; //~ should_fail
+  //@ ensures pv(_) &*& x == 3 &*& old_x <= 3;
+  {
+    x = x + 1;
+  }
+  never();
+  //@ open pv(_);
+}
+
+// A pattern variable with another name is fine.
+void pattern_variable_other_name()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  //@ close pv(5);
+  while (x < 3)
+  //@ requires pv(?v) &*& 0 <= x &*& x <= 3;
+  //@ ensures pv(v) &*& x == 3 &*& old_x <= 3;
+  {
+    x = x + 1;
+  }
+  //@ open pv(_);
+}
