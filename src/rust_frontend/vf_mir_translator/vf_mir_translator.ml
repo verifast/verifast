@@ -1937,6 +1937,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
 
   module TranslatorArgs = Args
 
+  (* For `std::num::<impl u32>::wrapping_add` and the like (the integer types; add, sub and mul): the operator. *)
+  let int_wrapping_method (fn_name : string) =
+    let int_tys = [ "u8"; "u16"; "u32"; "u64"; "u128"; "usize"; "i8"; "i16"; "i32"; "i64"; "i128"; "isize" ] in
+    let methods = [ ("wrapping_add", Ast.Add); ("wrapping_sub", Ast.Sub); ("wrapping_mul", Ast.Mul) ] in
+    List.find_map
+      (fun ty ->
+        List.find_map
+          (fun (m, op) -> if fn_name = Printf.sprintf "std::num::<impl %s>::%s" ty m then Some op else None)
+          methods)
+      int_tys
+
   module TrBody (Args : sig
     val var_id_trs_map_ref : var_id_trs_map ref
     val ghost_stmts : Ast.stmt list
@@ -2403,6 +2414,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               (fun arg -> translate_generic_arg arg call_loc)
               substs_cpn
           in
+          (* `x.wrapping_add(y)` (sub, mul) on an integer type: std's body is `intrinsics::wrapping_add(self, rhs)`, the sum
+             wrapped to the type, which never overflows or panics. As for a lowered intrinsic (translate_rvalue, AddWrapping). *)
+          if substs = [] && int_wrapping_method fn_name <> None then
+            let operator = Option.get (int_wrapping_method fn_name) in
+            let [ arg1; arg2 ] = args in
+            Ok
+              ( tmp_rvalue_binders,
+                FnCallResult
+                  (Ast.CallExpr
+                     (fn_loc, "#wrapping_result", [], [], [ LitPat (Ast.Operation (fn_loc, operator, [ arg1; arg2 ])) ], Static)) )
+          else
           if substs = [] then translate_regular_fn_call [] fn_name
           else
             match fn_name with
@@ -3033,7 +3055,18 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       | Ge -> Ok Ast.Ge
       | Gt -> Ok Ast.Gt
       | Offset -> failwith "Todo: BinOp::Offset"
+      | AddWrapping | SubWrapping | MulWrapping -> Error (`TrBinOp "A wrapping operator is translated by translate_rvalue")
       | Undefined _ -> Error (`TrBinOp "Unknown binary operator")
+
+    (* The operator of `AddWrapping`, `SubWrapping` or `MulWrapping` (a lowered `intrinsics::wrapping_add` etc.; see the
+       exporter's wrapping_intrinsics.rs), if the operator is one of them. *)
+    let wrapping_bin_op (bin_op_cpn : BinOpRd.t) =
+      let open BinOpRd in
+      match get bin_op_cpn with
+      | AddWrapping -> Some Ast.Add
+      | SubWrapping -> Some Ast.Sub
+      | MulWrapping -> Some Ast.Mul
+      | _ -> None
 
     let translate_un_op (un_op_cpn : UnOpRd.t) =
       let open UnOpRd in
@@ -3387,6 +3420,27 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           | `TrTypedConstantFn fn_def_ty_cpn ->
               let fn_name = fn_def_ty_cpn.id.name in
               Ok (`TrRvalueExpr (Ast.CastExpr (loc, ty, Var (loc, fn_name)))))
+      | BinaryOp bin_op_data_cpn
+        when wrapping_bin_op (BinaryOpDataRd.operator_get bin_op_data_cpn) <> None ->
+          (* `P = intrinsics::wrapping_add(a, b)` (also sub, mul), which rustc lowered to `Add(a, b)`: P is `a + b` wrapped to
+             the type, and it never overflows (verifast1.ml, #wrapping_result): exact for Add and Sub; for Mul, exact when in
+             range, else some value of the type. *)
+          let open BinaryOpDataRd in
+          let operator = Option.get (wrapping_bin_op (operator_get bin_op_data_cpn)) in
+          let* tmp_rvalue_binders, [ exprl; exprr ] =
+            translate_operands [ (operandl_get bin_op_data_cpn, loc); (operandr_get bin_op_data_cpn, loc) ]
+          in
+          let value =
+            Ast.CallExpr (loc, "#wrapping_result", [], [], [ LitPat (Ast.Operation (loc, operator, [ exprl; exprr ])) ], Static)
+          in
+          let init_stmts_builder (lhs_place, lhs_place_is_mutable) =
+            tmp_rvalue_binders
+            @ [
+                Ast.ExprStmt
+                  (AssignExpr (loc, lhs_place, (if lhs_place_is_mutable then Mutation else Initialization), value));
+              ]
+          in
+          Ok (`TrRvalueAggregate init_stmts_builder)
       | BinaryOp bin_op_data_cpn ->
           let* operator, operandl, operandr =
             translate_binary_operation bin_op_data_cpn loc

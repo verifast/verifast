@@ -84,6 +84,9 @@ let string_of_bin_op = function
   | Gt -> ">"
   | Ge -> ">="
   | Offset -> "offset"
+  | AddWrapping -> "+wrapping"
+  | SubWrapping -> "-wrapping"
+  | MulWrapping -> "*wrapping"
 
 let string_of_aggregate_kind = function
   | Array ty -> Printf.sprintf "array(%s)" (string_of_ty ty)

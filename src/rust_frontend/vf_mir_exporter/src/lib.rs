@@ -41,6 +41,7 @@ extern crate rustc_span;
 
 mod hir_utils;
 mod preprocessor;
+mod wrapping_intrinsics;
 
 use rustc_borrowck::consumers::BodyWithBorrowckFacts;
 use rustc_driver::Compilation;
@@ -216,8 +217,9 @@ impl rustc_driver::Callbacks for CompilerCalls {
             }));
         }
 
-        // assert!(config.override_queries.is_none());
-        // config.override_queries = Some(override_queries);
+        // To tell a lowered `intrinsics::wrapping_add` (sub, mul) from a plain `+` (see wrapping_intrinsics.rs).
+        assert!(config.override_queries.is_none());
+        config.override_queries = Some(wrapping_intrinsics::override_queries);
     }
 
     // In this callback we trigger borrow checking of all functions and obtain
@@ -2295,8 +2297,15 @@ use rustc_span::RemapPathScopeComponents;
                 }
                 mir::Rvalue::BinaryOp(bin_op, (operandl, operandr)) => {
                     let mut bin_op_data_cpn = rvalue_cpn.init_binary_op();
-                    let bin_op_cpn = bin_op_data_cpn.reborrow().init_operator();
-                    Self::encode_bin_op(*bin_op, bin_op_cpn);
+                    let mut bin_op_cpn = bin_op_data_cpn.reborrow().init_operator();
+                    let lowered_wrapping = matches!(enc_ctx.mode, EncKind::Body(_))
+                        && crate::wrapping_intrinsics::is_lowered_wrapping_intrinsic(enc_ctx.body(), span, *bin_op);
+                    match bin_op {
+                        mir::BinOp::Add if lowered_wrapping => bin_op_cpn.set_add_wrapping(()),
+                        mir::BinOp::Sub if lowered_wrapping => bin_op_cpn.set_sub_wrapping(()),
+                        mir::BinOp::Mul if lowered_wrapping => bin_op_cpn.set_mul_wrapping(()),
+                        _ => Self::encode_bin_op(*bin_op, bin_op_cpn),
+                    }
                     let operandl_cpn = bin_op_data_cpn.reborrow().init_operandl();
                     Self::encode_operand(tcx, enc_ctx, operandl, operandl_cpn);
                     let operandr_cpn = bin_op_data_cpn.init_operandr();
