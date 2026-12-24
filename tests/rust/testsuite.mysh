@@ -67,6 +67,15 @@ cd purely_unsafe
   verifast traits0.rs
   verifast -allow_should_fail -allow_dead_code traits0_error.rs
   verifast -allow_should_fail -allow_dead_code traits0_error2.rs
+  verifast trait_impl_specs.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_enum.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_generic.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_primitive.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_blanket.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_module.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_other_module.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_nested_modules.rs
+  verifast -allow_should_fail -allow_dead_code trait_impl_specs_error_primitive_module.rs
   verifast pred_fam.rs
   verifast -ignore_unwind_paths -allow_assume tree3.rs
   verifast generic_structs.rs

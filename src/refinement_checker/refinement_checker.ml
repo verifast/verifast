@@ -619,7 +619,7 @@ let fns_to_be_inlined: (string * body) list =
       clauses=[];
       is_trait_fn=false;
       is_drop_fn=false;
-      visibility=Public;
+      visibility=Public; local_def_index=Stdint.Uint32.zero;
     }
   );
   (
@@ -716,7 +716,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
-    visibility=Public;
+    visibility=Public; local_def_index=Stdint.Uint32.zero;
   }
   );
   ("std::result::Result::<T, E>::map",
@@ -955,7 +955,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
-    visibility=Public;
+    visibility=Public; local_def_index=Stdint.Uint32.zero;
   });
   ("std::result::Result::<T, E>::map_err",
   let span = Regular
@@ -1193,7 +1193,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
-    visibility=Public;
+    visibility=Public; local_def_index=Stdint.Uint32.zero;
   });
   ("std::option::Option::<T>::map",
   let span = Regular
@@ -1409,7 +1409,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
-    visibility=Public;
+    visibility=Public; local_def_index=Stdint.Uint32.zero;
   });
   "std::option::Option::<T>::unwrap_or_else",
   let span = Regular
@@ -1589,7 +1589,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
-    visibility=Public;
+    visibility=Public; local_def_index=Stdint.Uint32.zero;
   }
 ]
 

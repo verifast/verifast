@@ -872,6 +872,7 @@ struct Body {
     isTraitFn @12: Bool;
     isDropFn @13: Bool; # Implements std::ops::Drop::drop
     visibility @22: Visibility;
+    localDefIndex @26: UInt32; # Identifies the body within the crate; see TraitImplItem.localDefIndex
 }
 
 struct Trait {
@@ -900,6 +901,7 @@ struct TyAlias {
 struct TraitImplItem {
     name @0: Text;
     defId @1: Text;
+    localDefIndex @2: UInt32; # The local def index of the impl item; equal to Body.localDefIndex of the impl fn's body
 }
 
 struct TraitImpl {
@@ -908,7 +910,8 @@ struct TraitImpl {
     isNegative @5: Bool;
     ofTrait @0: Text;
     genArgs @8: List(GenericArg); # The first argument is the self type
-    selfTy @1: Text;
+    selfTy @1: Text; # For a self type that is a path to an ADT, the ADT's def path; otherwise the self type as printed by rustc
+    selfTyIsStructPath @9: Bool; # Whether the self type is written as a path to a struct
     generics @6: List(GenericParamDef);
     clauses @7: List(Clause);
     items @2: List(TraitImplItem);
