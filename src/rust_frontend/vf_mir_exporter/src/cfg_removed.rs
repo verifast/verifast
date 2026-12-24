@@ -73,10 +73,10 @@ struct RemovedVisitor<'a, 'b> {
 /// where the ghost range is. Between an attribute and the code that it is for (`#[cfg(kani)] //@ assert true;` before
 /// `return 0;`), the attribute is then that of the tag, not of the code: `#[cfg(kani)]` removes the tag, and rustc-verifast
 /// compiles the `return 0;` that real rustc removes. So a tag with an attribute is refused.
-const ATTRIBUTE_ON_GHOST_TAG: &str = "Ghost commands are not supported between an attribute and the code that it is for";
+pub(crate) const ATTRIBUTE_ON_GHOST_TAG: &str = "Ghost commands are not supported between an attribute and the code that it is for";
 
 /// Whether `stmt` is the preprocessor's tag `crate::VeriFast_ghost_command();`.
-fn is_ghost_command_tag(stmt: &ast::Stmt) -> bool {
+pub(crate) fn is_ghost_command_tag(stmt: &ast::Stmt) -> bool {
     let (ast::StmtKind::Semi(expr) | ast::StmtKind::Expr(expr)) = &stmt.kind else { return false };
     let ast::ExprKind::Call(callee, args) = &expr.kind else { return false };
     let ast::ExprKind::Path(None, path) = &callee.kind else { return false };

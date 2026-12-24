@@ -30,6 +30,7 @@
 
 extern crate rustc_abi;
 extern crate rustc_ast;
+extern crate rustc_ast_pretty;
 extern crate rustc_borrowck;
 extern crate rustc_driver;
 extern crate rustc_errors;
@@ -46,6 +47,7 @@ extern crate rustc_span;
 mod cfg_removed;
 mod hir_utils;
 mod preprocessor;
+mod tag_free_expansion;
 
 use rustc_borrowck::consumers::BodyWithBorrowckFacts;
 use rustc_driver::Compilation;
@@ -103,9 +105,17 @@ pub fn run_compiler() -> std::process::ExitCode {
         // Todo @Nima: Find the correct sysroot by yourself. for now we get it as an argument.
         // See filesearch::get_or_default_sysroot()
 
+        // See tag_free_expansion: the crate as rustc expands it without the ghost command tags.
+        let reference_expansion = if preprocess_mode == PreprocessMode::Preprocess {
+            Some(tag_free_expansion::reference_expansion(&rustc_args))
+        } else {
+            None
+        };
         let mut callbacks = CompilerCalls {
             source_files: Box::leak(Box::new(std::sync::Mutex::new(SourceFiles::new()))),
             preprocess_mode,
+            reference_expansion,
+            expansion: None,
         };
         // Call the Rust compiler with our callbacks.
         trace!("Calling the Rust Compiler with args: {:?}", rustc_args);
@@ -218,6 +228,9 @@ impl rustc_span::source_map::FileLoader for FileLoader {
 struct CompilerCalls {
     source_files: &'static std::sync::Mutex<SourceFiles>,
     preprocess_mode: PreprocessMode,
+    /// See tag_free_expansion: the crate as expanded without the tags (None if that has errors), and with them.
+    reference_expansion: Option<Option<Vec<tag_free_expansion::Printed>>>,
+    expansion: Option<Vec<tag_free_expansion::Printed>>,
 }
 
 impl rustc_driver::Callbacks for CompilerCalls {
@@ -236,6 +249,24 @@ impl rustc_driver::Callbacks for CompilerCalls {
 
         // assert!(config.override_queries.is_none());
         // config.override_queries = Some(override_queries);
+    }
+
+    fn after_expansion<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        if self.reference_expansion.is_some() {
+            let tags: Vec<(Box<std::path::Path>, Vec<u32>)> = self
+                .source_files
+                .lock()
+                .unwrap()
+                .source_files
+                .iter()
+                .map(|file| {
+                    let tags = file.ghost_ranges.iter().flat_map(|gr| [gr.tag, gr.block_end_tag]).flatten().collect();
+                    (file.path.clone(), tags)
+                })
+                .collect();
+            self.expansion = Some(tag_free_expansion::print_expanded_crate(tcx, &tags));
+        }
+        Compilation::Continue
     }
 
     // In this callback we trigger borrow checking of all functions and obtain
@@ -308,6 +339,11 @@ impl rustc_driver::Callbacks for CompilerCalls {
         // The ghost ranges in code that `#[cfg]` removes belong to no compiled item: they are dropped here, before anything
         // else sees them (see cfg_removed).
         cfg_removed::drop_removed_ghost_ranges(tcx, &files_with_ghost_ranges, &mut ghost_ranges);
+        // The tags change no other code (see tag_free_expansion).
+        if let (Some(reference), Some(expansion)) = (&self.reference_expansion, &self.expansion) {
+            tag_free_expansion::check(tcx, expansion, reference);
+            tcx.dcx().abort_if_errors();
+        }
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {

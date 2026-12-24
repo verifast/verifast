@@ -78,6 +78,11 @@ pub struct GhostRange {
     end: SrcPos,
     contents: String,
     span: Option<rustc_span::Span>,
+    /// The position (in the text that rustc sees) of the ghost command tag that the preprocessor wrote for this range,
+    /// if any, and of the tag that it wrote before the closing brace of a block of ghost declarations. (Without tags, see
+    /// preprocess_without_tags, where they would be.)
+    pub tag: Option<u32>,
+    pub block_end_tag: Option<u32>,
 }
 
 impl GhostRange {
@@ -292,6 +297,25 @@ pub fn preprocess(
     directives: &mut Vec<Box<GhostRange>>,
     ghost_ranges: &mut Vec<Box<GhostRange>>,
 ) -> String {
+    preprocess_with(input, read_only, true, directives, ghost_ranges)
+}
+
+/// The text that rustc would read without the ghost command tags (everything else that the preprocessor does is done),
+/// and the positions in it where the tags would be. See tag_free_expansion.
+pub fn preprocess_without_tags(input: &str) -> (String, Vec<u32>) {
+    let mut ghost_ranges = Vec::new();
+    let output = preprocess_with(input, false, false, &mut Vec::new(), &mut ghost_ranges);
+    let positions = ghost_ranges.iter().flat_map(|gr| [gr.tag, gr.block_end_tag]).flatten().collect();
+    (output, positions)
+}
+
+fn preprocess_with(
+    input: &str,
+    read_only: bool,
+    with_tags: bool,
+    directives: &mut Vec<Box<GhostRange>>,
+    ghost_ranges: &mut Vec<Box<GhostRange>>,
+) -> String {
     let input_starts_with_bom = input.starts_with("\u{feff}");
     let mut cs = TextIterator {
         chars: input.chars().peekable(),
@@ -373,8 +397,11 @@ pub fn preprocess(
                                 ghost_range.block_end = Some(cs.pos);
                                 open_blocks.pop();
                                 if !read_only && ghost_range.kind == GhostRangeKind::BlockDecls {
-                                    output.push_str(VF_GHOST_CMD_TAG);
-                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                    ghost_range.block_end_tag = Some(cs.pos.byte_pos);
+                                    if with_tags {
+                                        output.push_str(VF_GHOST_CMD_TAG);
+                                        cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                    }
                                 }
                             }
                         }
@@ -415,10 +442,14 @@ pub fn preprocess(
                                         cs.pos.column -= 3;
                                         let start = cs.pos;
                                         let in_fn_body = fn_body_brace_depth != -1;
+                                        let mut tag = None;
                                         if !read_only {
                                             if in_fn_body {
-                                                output.push_str(VF_GHOST_CMD_TAG);
-                                                cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                tag = Some(cs.pos.byte_pos);
+                                                if with_tags {
+                                                    output.push_str(VF_GHOST_CMD_TAG);
+                                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                }
                                             } else if start_of_whitespace.byte_pos == 0 {
                                                 output.push_str(VF_SYNTHETIC_FIRST_TOKENS);
                                                 cs.pos.byte_pos += VF_SYNTHETIC_FIRST_TOKENS_LEN;
@@ -480,6 +511,8 @@ pub fn preprocess(
                                             span: None,
                                             kind,
                                             block_end: None,
+                                            tag,
+                                            block_end_tag: None,
                                         }));
                                         ghost_range_seen_since_last_token = true;
                                     }
@@ -517,6 +550,8 @@ pub fn preprocess(
                                             span: None,
                                             kind: GhostRangeKind::Regular,
                                             block_end: None,
+                                            tag: None,
+                                            block_end_tag: None,
                                         }));
                                         loop {
                                             match cs.peek() {
@@ -582,6 +617,8 @@ pub fn preprocess(
                                     span: None,
                                     kind: GhostRangeKind::Regular,
                                     block_end: None,
+                                    tag: None,
+                                    block_end_tag: None,
                                 });
                                 let mut is_ghost_range = false;
                                 let is_ghost_cmd;
@@ -601,8 +638,11 @@ pub fn preprocess(
                                             };
                                             if is_ghost_cmd {
                                                 if !read_only {
-                                                    output.push_str(VF_GHOST_CMD_TAG);
-                                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                    ghost_range.tag = Some(cs.pos.byte_pos);
+                                                    if with_tags {
+                                                        output.push_str(VF_GHOST_CMD_TAG);
+                                                        cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                    }
                                                 }
                                             } else {
                                                 is_generic_args = match cs.peek() {
