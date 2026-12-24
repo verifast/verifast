@@ -45,6 +45,7 @@ extern crate rustc_session;
 extern crate rustc_span;
 
 mod cfg_removed;
+mod ghost_tags;
 mod hir_utils;
 mod preprocessor;
 mod tag_free_expansion;
@@ -339,11 +340,14 @@ impl rustc_driver::Callbacks for CompilerCalls {
         // The ghost ranges in code that `#[cfg]` removes belong to no compiled item: they are dropped here, before anything
         // else sees them (see cfg_removed).
         cfg_removed::drop_removed_ghost_ranges(tcx, &files_with_ghost_ranges, &mut ghost_ranges);
-        // The tags change no other code (see tag_free_expansion).
+        // The tags change no other code (see tag_free_expansion), and each one is where its ghost command is (see
+        // ghost_tags).
         if let (Some(reference), Some(expansion)) = (&self.reference_expansion, &self.expansion) {
             tag_free_expansion::check(tcx, expansion, reference);
             tcx.dcx().abort_if_errors();
         }
+        ghost_tags::check_ghost_tags(tcx, &ghost_ranges);
+        tcx.dcx().abort_if_errors();
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {

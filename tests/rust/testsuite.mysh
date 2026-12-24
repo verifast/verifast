@@ -46,11 +46,16 @@ verifast -allow_dead_code cfg_removed/inner_attr.rs
 !verifast -allow_dead_code cfg_removed/const_block.rs
 !verifast -allow_dead_code cfg_removed/array_length.rs
 verifast -allow_dead_code cfg_removed/macro_body.rs
+verifast -allow_dead_code ghost_tags/two_on_one_line.rs
 verifast -allow_dead_code ghost_tags/stmt_macro.rs
 verifast -allow_dead_code ghost_tags/block_like_before_ghost.rs
 !verifast -allow_dead_code ghost_tags/matcher_from_var.rs
 !verifast -allow_dead_code ghost_tags/cfg_through_var_bang.rs
 !verifast -allow_dead_code ghost_tags/column.rs
+!verifast -allow_dead_code ghost_tags/const_item.rs
+!verifast -allow_dead_code ghost_tags/forged_tag.rs
+!verifast -allow_dead_code ghost_tags/moved_by_macro.rs
+!verifast -allow_dead_code ghost_tags/semi_from_macro.rs
 begin_sequential
 rustc --edition 2021 --crate-type proc-macro cfg_removed/strip_cfg.rs --out-dir cfg_removed/target
 !verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_attr_macro_refused.rs
