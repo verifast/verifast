@@ -938,7 +938,7 @@ struct VfMir {
     modules @6: List(Module);
     # Things that give an item that is not from the standard library a path that starts with `std::` or `core::`
     stdLookalikes @10: List(SpanData);
-    # The paths (as in FnDefTy.id) of the fns of this crate that are declared in an `extern` block. No spec file describes them.
+    # The paths (as in FnDefTy.id) of the fns of this crate that are declared in an `extern` block. VeriFast has no contract for them.
     localForeignFns @11: List(Text);
 }
 #Todo @Nima: For Clarity write a struct fields on top and then inner type definitions

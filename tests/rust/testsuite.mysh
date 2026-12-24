@@ -55,6 +55,12 @@ verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spe
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/in_fn_body.rs
 verifast -ignore_unwind_paths -allow_dead_code foreign_fn_spec/ok.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_dead_code foreign_fn_spec/ok.rs
+verifast -allow_should_fail -allow_dead_code foreign_fn_spec/module_lookup.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/module_lookup.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/same_path.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/same_path.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/own_name.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_assume -allow_dead_code foreign_fn_spec/unverified_uses.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/core_module_noflag.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/core_module_noflag.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/path_core.rs

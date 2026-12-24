@@ -1,5 +1,5 @@
 // As prelude_fn.rs, with the extern block inside the verified fn's body. The foreign fn's path is then f::reborrow_str_ref, which
-// no spec file declares: it is refused as before, as "No such function" (no contract is taken from anywhere).
+// no spec file declares. Refused at the call, as is every use of a foreign fn of this crate in a verified body.
 #![allow(dead_code)]
 
 unsafe fn f(s: &'static str) -> &'static str
