@@ -159,7 +159,15 @@ const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
 ///   statement of its own. After `return` (`return //@ assert true;` then `g();`), the tag is what is returned, and the
 ///   code after it is dead to VeriFast but not to rustc. In the body of a macro_rules, the token before the tag can be
 ///   the end of an attribute that comes in through a variable (`$(#[$a])* //@ assert true;`, or `$h $a` with the tts `#`
-///   and `[cfg(kani)]`), which is not seen as an attribute here.
+///   and `[cfg(kani)]`), which is not seen as an attribute here,
+/// - in or right after a `${..}` (a metavariable expression of a macro): `${ignore($x)}` expands to nothing, so in
+///   `#[cfg(kani)] ${ignore($x)} //@ assert true;` the attribute is that of the tag after expansion, although the token
+///   before the tag is a `}`. In the body of a macro, every other token is either copied as it is, or is part of a
+///   variable (`$x`, `$crate`, `$$`), which ends in a name or a `$`, or of a repetition (`$(..)*`), which ends in `*`,
+///   `+` or `?`, and these are refused by the rule above. So the token before a tag that is let through is still the
+///   token before it after expansion,
+/// - in an inline `const { .. }` block or in the length of an array `[x; ..]`: that code is not part of the fn's body,
+///   so VeriFast would not run the ghost command at all.
 /// Each is given as (position in the text that rustc sees, which has CRLF as LF; length; message).
 pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
     use rustc_lexer::TokenKind;
@@ -168,6 +176,8 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
         Code,
         Opaque,     // The arguments of a macro or of an attribute, or a pattern of a macro_rules
         MacroRules, // The rules of a macro_rules
+        MetaVarExpr, // `${..}`
+        Const,       // An inline `const { .. }`, or an array `[x; ..]` once its `;` is seen
     }
     #[derive(Clone, Copy, PartialEq)]
     enum Attribute {
@@ -181,12 +191,15 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
     // rustc's position of output offset `offset`: rustc reads `\r\n` as `\n`.
     let rustc_pos = |offset: usize| (offset - output[..offset].matches("\r\n").count()) as u32;
     let mut errors = Vec::new();
-    let mut groups: Vec<(Group, Attribute)> = Vec::new(); // With the attribute that the group is that of, if any
+    // With the attribute that the group is that of, if any, and whether it is a `[..]`
+    let mut groups: Vec<(Group, Attribute, bool)> = Vec::new();
     // The last three tokens, not counting whitespace and comments; whether the last one is a name.
     let mut last: [&str; 3] = ["", "", ""];
     let mut last_is_name = [false; 3];
     // The attribute that the last token ends, if any.
     let mut after_attribute = Attribute::No;
+    // Whether the last token ends a `${..}`.
+    let mut after_meta_var_expr = false;
     let mut pos = rustc_lexer::strip_shebang(output).unwrap_or(0);
     for token in rustc_lexer::tokenize(&output[pos..], rustc_lexer::FrontmatterAllowed::No) {
         let start = pos;
@@ -197,10 +210,14 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
             _ => {}
         }
         if text == "crate" && output[start..].starts_with(VF_GHOST_CMD_TAG) {
-            let message = if groups.iter().any(|(group, _)| *group == Group::Opaque)
-                || groups.last().is_some_and(|(group, _)| *group == Group::MacroRules)
+            let message = if groups.iter().any(|(group, _, _)| *group == Group::Opaque)
+                || groups.last().is_some_and(|(group, _, _)| *group == Group::MacroRules)
             {
                 Some("Ghost commands are not supported in the arguments of a macro")
+            } else if after_meta_var_expr || groups.iter().any(|(group, _, _)| *group == Group::MetaVarExpr) {
+                Some("Ghost commands are not supported in or right after a `${..}` of a macro: it can expand to nothing")
+            } else if groups.iter().any(|(group, _, _)| *group == Group::Const) {
+                Some("Ghost commands are not supported in a `const { .. }` block or an array length: VeriFast does not verify that code as part of the function")
             } else if after_attribute == Attribute::Outer {
                 Some("Ghost commands are not supported between an attribute and the code that it is for")
             } else if !(matches!(last[2], ";" | "{" | "}") || after_attribute == Attribute::Inner) {
@@ -213,6 +230,7 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
             }
         }
         after_attribute = Attribute::No;
+        after_meta_var_expr = false;
         match text {
             "(" | "[" | "{" => {
                 let attribute = if text != "[" {
@@ -229,18 +247,29 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
                 let is_macro_rules = last_is_name[2] && last[1] == "!" && last[0] == "macro_rules";
                 let is_decl_macro = last_is_name[2] && last[1] == "macro";
                 let group = match groups.last() {
-                    Some((Group::MacroRules, _)) => {
+                    Some((Group::MacroRules, _, _)) => {
                         if last[1] == "=" && last[2] == ">" { Group::Code } else { Group::Opaque }
                     }
                     _ if is_macro_rules => Group::MacroRules,
                     _ if attribute != Attribute::No || is_macro || is_decl_macro => Group::Opaque,
+                    _ if text == "{" && last[2] == "$" => Group::MetaVarExpr,
+                    _ if text == "{" && last[2] == "const" => Group::Const,
                     _ => Group::Code,
                 };
-                groups.push((group, attribute));
+                groups.push((group, attribute, text == "["));
             }
             ")" | "]" | "}" => {
-                if let Some((_, attribute)) = groups.pop() {
+                if let Some((group, attribute, _)) = groups.pop() {
                     after_attribute = attribute;
+                    after_meta_var_expr = group == Group::MetaVarExpr;
+                }
+            }
+            ";" => {
+                // In code, a `;` right in a `[..]` is that of an array `[x; n]`: what follows is the length.
+                if let Some(top) = groups.last_mut() {
+                    if top.0 == Group::Code && top.2 {
+                        top.0 = Group::Const;
+                    }
                 }
             }
             _ => {}

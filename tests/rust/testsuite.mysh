@@ -41,6 +41,11 @@ verifast -allow_dead_code -allow_should_fail cfg_removed/after_while.rs
 !verifast -allow_dead_code cfg_removed/macro_rules_tt_attr.rs
 !verifast -allow_dead_code cfg_removed/return_tag.rs
 verifast -allow_dead_code cfg_removed/inner_attr.rs
+!verifast -allow_dead_code cfg_removed/macro_meta_var_ignore.rs
+!verifast -allow_dead_code cfg_removed/macro_meta_var_ignore_cfg_attr.rs
+!verifast -allow_dead_code cfg_removed/const_block.rs
+!verifast -allow_dead_code cfg_removed/array_length.rs
+verifast -allow_dead_code cfg_removed/macro_body.rs
 begin_sequential
 rustc --edition 2021 --crate-type proc-macro cfg_removed/strip_cfg.rs --out-dir cfg_removed/target
 !verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_attr_macro_refused.rs
