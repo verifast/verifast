@@ -154,7 +154,12 @@ const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
 /// - in the arguments of a macro or of an attribute, or in a pattern of a macro_rules: which tokens there are can matter
 ///   (`wrap! { #[cfg(kani)] //@ assert true; { return 0; } }`: the macro's output has the attribute on the tag, so the
 ///   block that rustc removes is compiled),
-/// - that follow an attribute: the attribute would be that of the tag instead of that of the code after it.
+/// - that follow an outer attribute: the attribute would be that of the tag instead of that of the code after it,
+/// - that follow any token other than `;`, `{`, `}` or the `]` of an inner attribute: there, the tag need not be a
+///   statement of its own. After `return` (`return //@ assert true;` then `g();`), the tag is what is returned, and the
+///   code after it is dead to VeriFast but not to rustc. In the body of a macro_rules, the token before the tag can be
+///   the end of an attribute that comes in through a variable (`$(#[$a])* //@ assert true;`, or `$h $a` with the tts `#`
+///   and `[cfg(kani)]`), which is not seen as an attribute here.
 /// Each is given as (position in the text that rustc sees, which has CRLF as LF; length; message).
 pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
     use rustc_lexer::TokenKind;
@@ -164,17 +169,24 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
         Opaque,     // The arguments of a macro or of an attribute, or a pattern of a macro_rules
         MacroRules, // The rules of a macro_rules
     }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Attribute {
+        No,
+        Outer, // `#[..]`
+        Inner, // `#![..]`
+    }
     // Idents that are not the name of a macro if a `!` follows. (As a raw identifier, they can be.)
     const KEYWORDS: [&str; 13] =
         ["if", "return", "match", "while", "in", "break", "else", "let", "mut", "as", "move", "const", "yield"];
     // rustc's position of output offset `offset`: rustc reads `\r\n` as `\n`.
     let rustc_pos = |offset: usize| (offset - output[..offset].matches("\r\n").count()) as u32;
     let mut errors = Vec::new();
-    let mut groups: Vec<(Group, bool)> = Vec::new(); // With whether the group is that of an attribute
+    let mut groups: Vec<(Group, Attribute)> = Vec::new(); // With the attribute that the group is that of, if any
     // The last three tokens, not counting whitespace and comments; whether the last one is a name.
     let mut last: [&str; 3] = ["", "", ""];
     let mut last_is_name = [false; 3];
-    let mut after_attribute = false;
+    // The attribute that the last token ends, if any.
+    let mut after_attribute = Attribute::No;
     let mut pos = rustc_lexer::strip_shebang(output).unwrap_or(0);
     for token in rustc_lexer::tokenize(&output[pos..], rustc_lexer::FrontmatterAllowed::No) {
         let start = pos;
@@ -189,8 +201,10 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
                 || groups.last().is_some_and(|(group, _)| *group == Group::MacroRules)
             {
                 Some("Ghost commands are not supported in the arguments of a macro")
-            } else if after_attribute {
+            } else if after_attribute == Attribute::Outer {
                 Some("Ghost commands are not supported between an attribute and the code that it is for")
+            } else if !(matches!(last[2], ";" | "{" | "}") || after_attribute == Attribute::Inner) {
+                Some("Ghost commands are only supported where a statement can start: after `;`, `{`, `}` or an inner attribute")
             } else {
                 None
             };
@@ -198,10 +212,18 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
                 errors.push((rustc_pos(start), VF_GHOST_CMD_TAG_LEN, message));
             }
         }
-        after_attribute = false;
+        after_attribute = Attribute::No;
         match text {
             "(" | "[" | "{" => {
-                let is_attribute = text == "[" && (last[2] == "#" || (last[1] == "#" && last[2] == "!"));
+                let attribute = if text != "[" {
+                    Attribute::No
+                } else if last[2] == "#" {
+                    Attribute::Outer
+                } else if last[1] == "#" && last[2] == "!" {
+                    Attribute::Inner
+                } else {
+                    Attribute::No
+                };
                 // In the rules of a macro, the name of another one can be `${concat(..)}` or a repetition such as `$($x)*`.
                 let is_macro = last[2] == "!" && (last_is_name[1] || matches!(last[1], "}" | "*" | "+" | "?"));
                 let is_macro_rules = last_is_name[2] && last[1] == "!" && last[0] == "macro_rules";
@@ -211,14 +233,14 @@ pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
                         if last[1] == "=" && last[2] == ">" { Group::Code } else { Group::Opaque }
                     }
                     _ if is_macro_rules => Group::MacroRules,
-                    _ if is_attribute || is_macro || is_decl_macro => Group::Opaque,
+                    _ if attribute != Attribute::No || is_macro || is_decl_macro => Group::Opaque,
                     _ => Group::Code,
                 };
-                groups.push((group, is_attribute));
+                groups.push((group, attribute));
             }
             ")" | "]" | "}" => {
-                if let Some((_, is_attribute)) = groups.pop() {
-                    after_attribute = is_attribute;
+                if let Some((_, attribute)) = groups.pop() {
+                    after_attribute = attribute;
                 }
             }
             _ => {}
