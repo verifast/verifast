@@ -7629,7 +7629,10 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     | Param x, _ -> (
         match List.assoc_opt x env.type_env with
         | None -> Some { env with type_env = (x, ty2) :: env.type_env }
-        | Some ty1' -> match_types env ty1' ty2)
+        | Some ty1' ->
+          (* ty1' is a type, not a pattern: its type parameters are those of the caller, so they must not be matched.
+             (If x is bound to a caller parameter with the same name, matching loops; if it is bound to another caller parameter U, U would match any type.) *)
+          if ty1' = ty2 then Some env else None)
     | Bool, Bool -> Some env
     | Never, Never -> Some env
     | Int intTy1, Int intTy2 -> if intTy1 = intTy2 then Some env else None
