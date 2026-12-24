@@ -1,6 +1,12 @@
 begin_parallel
 verifast -allow_should_fail unsized_cast.rs
 verifast -allow_should_fail size_of_ptr_unsized.rs
+verifast -allow_should_fail spec_file_predicates/pred_root.rs
+verifast -allow_should_fail spec_file_predicates/pred_module.rs
+verifast -allow_should_fail spec_file_predicates/pred_std.rs
+verifast -allow_should_fail spec_file_predicates/pred_std_type_own.rs
+verifast -allow_should_fail spec_file_predicates/pred_path.rs
+verifast spec_file_predicates/pred_ok.rs
 verifast -skip_specless_fns const_generic_param.rs
 verifast -allow_dead_code -allow_should_fail struct_layout.rs
 verifast ghost_cmd_inj.rs
