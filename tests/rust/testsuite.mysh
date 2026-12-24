@@ -17,6 +17,9 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -allow_should_fail toolchains/false_ens.rs
+verifast toolchains/spec_is_read.rs
+verifast toolchains_in_file_name.rs
 begin_sequential
 cd unverified
   cd platform
