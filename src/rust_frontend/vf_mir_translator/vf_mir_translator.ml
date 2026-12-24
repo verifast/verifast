@@ -8207,6 +8207,50 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                  (BodyRd.def_path_get body_cpn))
               None
       in
+      (* SOUNDNESS: under -skip_specless_fns, a fn without a spec is not verified. But a fn of a trait impl whose trait fn has a
+         spec inherits that spec, and verified code relies on it: through the trait (`<S as T>::m()`) and by generic code
+         (`X::m()` with `X: T`). So such a fn is refused if it has no spec of its own. This covers the traits of this crate, whose
+         specs the translator sees. Not covered: the trait fns of spec files (e.g. std's Iterator::next), and specless
+         `Drop::drop` impls, which verified code runs when it drops a value (std::ptr::drop_in_place); several verified examples
+         (safe_abstraction) rely on skipping those. *)
+      let* () =
+        if not Args.skip_specless_fns then Ok ()
+        else
+          let has_spec body_cpn = not (Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn))) in
+          let* specced_trait_fns =
+            traits_cpn
+            |> ListAux.try_map (fun trait_cpn ->
+                   let trait_name = TraitRd.name_get trait_cpn in
+                   let* required_fns = CapnpAux.ind_list_get_list (TraitRd.required_fns_get trait_cpn) in
+                   Ok
+                     (required_fns
+                     |> List.filter (fun required_fn_cpn ->
+                            not (Capnp.Array.is_empty (TraitRd.RequiredFn.contract_get required_fn_cpn)))
+                     |> List.map (fun required_fn_cpn ->
+                            Printf.sprintf "%s::%s" trait_name (TraitRd.RequiredFn.name_get required_fn_cpn))))
+          in
+          let specced_trait_fns =
+            List.flatten specced_trait_fns
+            @ (bodies_cpn
+              |> List.filter (fun body_cpn -> BodyRd.is_trait_fn_get body_cpn && has_spec body_cpn)
+              |> List.map BodyRd.def_path_get)
+          in
+          match
+            bodies_cpn
+            |> List.find_opt (fun body_cpn ->
+                   (not (has_spec body_cpn)) && List.mem (BodyRd.trait_fn_get body_cpn) specced_trait_fns)
+          with
+          | None -> Ok ()
+          | Some body_cpn ->
+              let* loc = translate_span_data (BodyRd.fn_sig_span_get body_cpn) in
+              Ast.static_error loc
+                (Printf.sprintf
+                   "This function implements %s, which has a spec, and verified code relies on that spec (through the trait, \
+                    or by generic code). It has no spec of its own, so with -skip_specless_fns it would not be verified. Give \
+                    it a spec."
+                   (BodyRd.trait_fn_get body_cpn))
+                None
+      in
       (* See `skipped_fn_paths` *)
       skipped_fn_paths :=
         if not Args.skip_specless_fns then []

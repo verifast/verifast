@@ -46,7 +46,9 @@ verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/const_block_trait_path.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/inherent_fn_trait_path.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/const_block_inherent_fn_trait_path.rs
-verifast -skip_specless_fns -ignore_unwind_paths -allow_dead_code specless_names/trait_fns.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/trait_fns.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/generic_dispatch.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_dead_code specless_names/trait_fns_ok.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn_linked.rs

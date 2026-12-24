@@ -619,6 +619,7 @@ let fns_to_be_inlined: (string * body) list =
       clauses=[];
       is_trait_fn=false;
       is_drop_fn=false;
+      trait_fn="";
       visibility=Public;
     }
   );
@@ -716,6 +717,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
+    trait_fn="";
     visibility=Public;
   }
   );
@@ -955,6 +957,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
+    trait_fn="";
     visibility=Public;
   });
   ("std::result::Result::<T, E>::map_err",
@@ -1193,6 +1196,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
+    trait_fn="";
     visibility=Public;
   });
   ("std::option::Option::<T>::map",
@@ -1409,6 +1413,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
+    trait_fn="";
     visibility=Public;
   });
   "std::option::Option::<T>::unwrap_or_else",
@@ -1589,6 +1594,7 @@ let fns_to_be_inlined: (string * body) list =
     clauses=[];
     is_trait_fn=false;
     is_drop_fn=false;
+    trait_fn="";
     visibility=Public;
   }
 ]

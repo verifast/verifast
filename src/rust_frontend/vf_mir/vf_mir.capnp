@@ -871,6 +871,7 @@ struct Body {
     clauses @17: List(Clause);
     isTraitFn @12: Bool;
     isDropFn @13: Bool; # Implements std::ops::Drop::drop
+    traitFn @26: Text; # For a fn of a trait impl, the path of the trait fn that it implements; else empty
     visibility @22: Visibility;
 }
 

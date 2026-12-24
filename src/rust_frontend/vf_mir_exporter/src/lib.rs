@@ -1441,6 +1441,7 @@ use rustc_span::RemapPathScopeComponents;
                             body_cpn.set_is_trait_fn(true);
                         } else {
                             if let Some(trait_fn) = assoc_item.trait_item_def_id() {
+                                body_cpn.set_trait_fn(&tcx.def_path_str(trait_fn));
                                 if let Some(trait_did) = tcx.trait_of_assoc(trait_fn) {
                                     if let Some(drop_did) = tcx.lang_items().drop_trait() {
                                         if trait_did == drop_did {
