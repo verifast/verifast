@@ -4445,6 +4445,29 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | ProjectionType (t, traitName, traitArgs, assocTypeName) -> None
     | _ -> failwith ("sizedness_of_type: unexpected type " ^ string_of_type t)
 
+  (* SOUNDNESS (a foreign fn with the name of a spec item): see Ast.rust_uses_of_foreign_fns. `x` is the name as recorded, `g` the
+     name that is looked up, by the same lookup as the use's. *)
+  let check_use_of_foreign_fn (pn, ilist) l x g =
+    if List.mem (l, x) !Ast.rust_uses_of_foreign_fns then begin
+      let spec_decl =
+        match resolve2 (pn, ilist) l g funcmap0 with
+          Some (g', FuncInfo (_, _, l0, _, _, _, _, _, _, _, _, _, _, _, _, _)) -> Some (g', l0)
+        | None ->
+        match resolve Ghost (pn, ilist) l g purefuncmap0 with
+          Some (g', (l0, _, _, _, _)) -> Some (g', l0)
+        | None -> None
+      in
+      match spec_decl with
+        None -> ()
+      | Some (g', l0) ->
+        static_error l
+          (Printf.sprintf
+             "This uses %s, a function of this crate that is declared in an extern block. %s, at %s, is declared in a spec file: it is \
+              not this function, and its contract says nothing about the function that is linked. Rename the foreign function."
+             g g' (string_of_loc l0))
+          None
+    end
+
   (* SOUNDNESS (a specless fn with the name of a spec item): see Ast.rust_uses_of_unverified_fns. *)
   let refuse_use_of_unverified_fn l g =
     static_error l
@@ -4592,6 +4615,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | Null l -> (e, ObjType ("null", []), None)
     | Var (l, x) ->
       if dialect = Some Rust && inAnnotation <> Some true && List.mem (l, x) !Ast.rust_uses_of_unverified_fns then refuse_use_of_unverified_fn l x;
+      if dialect = Some Rust && inAnnotation <> Some true then check_use_of_foreign_fn (pn, ilist) l x x;
       begin
       match try_assoc x tenv with
       | Some(RefType(t)) -> (WDeref (l, WVar (l, x, LocalVar), t), t, None)
@@ -5090,6 +5114,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       in
       let func_call () =
         if dialect = Some Rust && inAnnotation <> Some true && List.mem (l, g) !Ast.rust_uses_of_unverified_fns then refuse_use_of_unverified_fn l g;
+        if dialect = Some Rust && inAnnotation <> Some true then check_use_of_foreign_fn (pn, ilist) l g g;
         match try_assoc g tenv |> Option.map unfold_inferred_type with
           Some (PtrType (FuncType ftn)) ->
           let (_, gh, tparams, rt, ftxmap, xmap, pre, post, terminates, ft_predfammap, ft_typeid) =

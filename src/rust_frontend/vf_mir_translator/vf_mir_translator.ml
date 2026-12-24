@@ -19,7 +19,17 @@ module DecoderAux = Decoder_aux
    `mod X`. A call through a trait names the trait fn, which has no body or is verified, so it is not recorded. *)
 let skipped_fn_paths : string list ref = ref []
 let uses_of_skipped_fns : (Ast.loc * string * string) list ref = ref []
+(* SOUNDNESS (a foreign fn with the name of a spec item). The def paths of this crate's fns that are declared in an `extern` block
+   (VfMir.localForeignFns). Such a fn has no body and no spec, so the translator declares nothing for it, and a call of it is looked
+   up by its path, as above: a root `fn reborrow_str_ref` in an `extern` block got the prelude's trusted contract for the
+   translator's own reborrow, whatever the linked symbol does. No spec file describes a fn of this crate: the spec files declare the
+   translator's helpers, the items of std (`std::`) and of the crates of -extern_spec files, and none of these is a foreign fn of this
+   crate. So each use of one, by its def path, is recorded in Ast.rust_uses_of_foreign_fns, and VeriFast refuses it if the name it
+   is looked up by is declared in a spec file. With and without -skip_specless_fns. *)
+let local_foreign_fn_paths : string list ref = ref []
+let uses_of_foreign_fns : (Ast.loc * string) list ref = ref []
 let record_use_of_fn loc (emitted_name : string) (def_path : string) =
+  if List.mem def_path !local_foreign_fn_paths then uses_of_foreign_fns := (loc, emitted_name) :: !uses_of_foreign_fns;
   if List.mem def_path !skipped_fn_paths then uses_of_skipped_fns := (loc, emitted_name, def_path) :: !uses_of_skipped_fns
 
 module IntAux = struct
@@ -8006,6 +8016,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       vf_directives
       |> List.iter (fun ({ span; raw } : Mir.annot) ->
              Args.report_should_fail raw (Ast.lexed_loc span));
+      (* SOUNDNESS: the items of the standard library are known by their paths, e.g. in the specs in std/lib.rsspec, and `core::x` is
+         taken for `std::x`. A crate module `core` with a fn `mem::size_of` got the contract of std::mem::size_of. *)
+      let* () =
+        match VfMirRd.VfMir.std_lookalikes_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | span_cpn :: _ ->
+            let* loc = translate_span_data span_cpn in
+            Ast.static_error loc "VeriFast knows the items of the standard library by their paths, which start with std:: or core::. This gives such a path to another item, or another path to the standard library's items." None
+      in
+      local_foreign_fn_paths := VfMirRd.VfMir.local_foreign_fns_get_list vf_mir_cpn;
+      uses_of_foreign_fns := [];
       let* module_decls =
         ListAux.try_map translate_module
           (VfMirRd.VfMir.modules_get_list vf_mir_cpn)
@@ -8161,6 +8182,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       (* See `skipped_fn_paths`. VeriFast refuses each use of a skipped fn, whatever its name would be looked up as. *)
       Ast.rust_uses_of_unverified_fns :=
         List.rev_map (fun (loc, emitted_name, _def_path) -> (loc, emitted_name)) !uses_of_skipped_fns;
+      (* See `local_foreign_fn_paths` *)
+      Ast.rust_uses_of_foreign_fns := List.rev !uses_of_foreign_fns;
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
          they need to be inside appropriate `ModuleDecl`s. `modularize_decl` does this. TODO: Generate the declarations inside the right

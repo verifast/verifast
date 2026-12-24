@@ -727,9 +727,110 @@ use rustc_span::RemapPathScopeComponents;
             let mut vf_mir_cpn = msg_cpn.init_root();
             vf_mir_cpn.set_target_triple(&compiler.sess.target.llvm_target);
             vf_mir_cpn.set_pointer_width(compiler.sess.target.pointer_width.try_into().unwrap());
+            let tcx = self.tcx;
+            vf_mir_cpn.fill_std_lookalikes(&Self::std_lookalikes(tcx), |span_cpn, span| {
+                Self::encode_span_data(tcx, &span.data(), span_cpn);
+            });
+            // SOUNDNESS: see VfMir.localForeignFns, and `local_foreign_fn_paths` in the translator. The paths are as
+            // encode_ty_fn_def writes them.
+            let local_foreign_fns: Vec<String> = tcx
+                .hir_crate_items(())
+                .definitions()
+                .map(|def_id| def_id.to_def_id())
+                .filter(|def_id| tcx.def_kind(*def_id) == hir::def::DefKind::Fn && tcx.is_foreign_item(*def_id))
+                .map(|def_id| tcx.def_path_str(def_id))
+                .collect();
+            vf_mir_cpn.fill_local_foreign_fns(local_foreign_fns.iter().map(|s| s.as_str()));
             self.encode_trait_impls(&mut vf_mir_cpn);
             self.encode_mir(vf_mir_cpn);
             msg_cpn
+        }
+
+        /// The files of the sysroot's library directory for the target (where core, alloc, std, .. are), with symbolic links
+        /// resolved.
+        fn sysroot_lib_files(tcx: TyCtxt<'tcx>) -> std::collections::HashSet<std::path::PathBuf> {
+            match std::fs::read_dir(&*tcx.sess.target_tlib_path.dir) {
+                Ok(entries) => entries
+                    .filter_map(|entry| entry.ok())
+                    .filter_map(|entry| entry.path().canonicalize().ok())
+                    .collect(),
+                Err(_) => std::collections::HashSet::new(),
+            }
+        }
+
+        /// Whether a crate is one of the compiler's own library crates (core, alloc, std, ..): each file rustc loaded it from
+        /// is a file of the sysroot's library directory for the target. Both sides are compared with symbolic links resolved,
+        /// not by path text: some toolchains (e.g. Nix) install that directory's libraries as links to files elsewhere. A crate
+        /// built from other sources is another file, so it is not a sysroot crate, whatever its name or the path it is
+        /// loaded by.
+        fn is_sysroot_crate(
+            tcx: TyCtxt<'tcx>,
+            sysroot_lib_files: &std::collections::HashSet<std::path::PathBuf>,
+            cnum: rustc_hir::def_id::CrateNum,
+        ) -> bool {
+            if cnum == rustc_hir::def_id::LOCAL_CRATE {
+                return false;
+            }
+            let mut paths = tcx.used_crate_source(cnum).paths().peekable();
+            paths.peek().is_some()
+                && paths.all(|path| path.canonicalize().is_ok_and(|path| sysroot_lib_files.contains(&path)))
+        }
+
+        /// SOUNDNESS: VeriFast knows the items of the standard library by their paths, which start with `std::` or `core::` (the
+        /// translator takes `core::` for `std::`), e.g. in the specs of std/lib.rsspec. The things that give another item such a path:
+        /// - an item of this crate in (or that is) a root item named `std` or `core`,
+        /// - `extern crate x as std`, where x is not a library crate of the compiler (`extern crate alloc as std` is fine),
+        /// - a loaded crate that is named std or core, but is not the compiler's.
+        /// Also the opposite: what gives the items of the standard library other paths, by which VeriFast does not know them. That
+        /// takes `#![no_core]`, with e.g. `extern crate core as k`. Send, Sync and UnsafeCell stand for all items.
+        fn std_lookalikes(tcx: TyCtxt<'tcx>) -> Vec<Span> {
+            let is_reserved = |name: &str| name == "std" || name == "core";
+            let sysroot_lib_files = Self::sysroot_lib_files(tcx);
+            let mut spans = Vec::new();
+            for def_id in tcx.hir_crate_items(()).definitions() {
+                match tcx.def_kind(def_id) {
+                    hir::def::DefKind::ExternCrate => {
+                        let is_real = tcx
+                            .extern_mod_stmt_cnum(def_id)
+                            .is_some_and(|cnum| Self::is_sysroot_crate(tcx, &sysroot_lib_files, cnum));
+                        if is_reserved(tcx.item_name(def_id).as_str()) && !is_real {
+                            spans.push(tcx.def_span(def_id));
+                        }
+                    }
+                    hir::def::DefKind::Use => {}
+                    _ => {
+                        let def_id = def_id.to_def_id();
+                        if tcx.opt_parent(def_id).is_some_and(|parent| parent.is_crate_root())
+                            && tcx.opt_item_name(def_id).is_some_and(|name| is_reserved(name.as_str()))
+                        {
+                            spans.push(tcx.def_span(def_id));
+                        }
+                    }
+                }
+            }
+            for cnum in tcx.crates(()) {
+                if is_reserved(tcx.crate_name(*cnum).as_str()) && !Self::is_sysroot_crate(tcx, &sysroot_lib_files, *cnum) {
+                    spans.push(tcx.def_span(rustc_hir::def_id::CRATE_DEF_ID));
+                }
+            }
+            let known_items = [
+                (tcx.get_diagnostic_item(rustc_span::sym::Send), "marker::Send"),
+                (tcx.lang_items().sync_trait(), "marker::Sync"),
+                (tcx.lang_items().unsafe_cell_type(), "cell::UnsafeCell"),
+            ];
+            let has_other_path = known_items.iter().any(|(def_id, name)| {
+                def_id.is_some_and(|def_id| {
+                    let path = tcx.def_path_str(def_id);
+                    path != format!("std::{name}") && path != format!("core::{name}")
+                })
+            });
+            if has_other_path {
+                let extern_crate = tcx.hir_crate_items(()).definitions().find(|def_id| {
+                    tcx.def_kind(*def_id) == hir::def::DefKind::ExternCrate && !is_reserved(tcx.item_name(*def_id).as_str())
+                });
+                spans.push(tcx.def_span(extern_crate.unwrap_or(rustc_hir::def_id::CRATE_DEF_ID)));
+            }
+            spans
         }
 
         fn encode_trait_impls(&mut self, vf_mir_cpn: &mut vf_mir_cpn::Builder<'_>) {

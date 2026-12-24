@@ -47,6 +47,22 @@ verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/inherent_fn_trait_path.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code specless_names/const_block_inherent_fn_trait_path.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_dead_code specless_names/trait_fns.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/prelude_fn_linked.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/lemma_name.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/pure_func_name.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code foreign_fn_spec/in_fn_body.rs
+verifast -ignore_unwind_paths -allow_dead_code foreign_fn_spec/ok.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_dead_code foreign_fn_spec/ok.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/core_module_noflag.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/core_module_noflag.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/path_core.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/unsafe_cell.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/macro_std.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/enum_core.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/extern_self.rs
+verifast -ignore_unwind_paths -allow_dead_code std_lookalike/ok.rs
 cd purely_unsafe
   verifast enum_discr.rs
   verifast -ignore_unwind_paths leftpad.rs
