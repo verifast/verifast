@@ -149,6 +149,35 @@ const VF_SYNTHETIC_FIRST_TOKENS_LEN: u32 = VF_SYNTHETIC_FIRST_TOKENS.len() as u3
 const VF_GHOST_CMD_TAG: &str = "crate::VeriFast_ghost_command();";
 const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
 
+/// Whether `text` (a T or P of the alloc/dealloc rewrites below, which consume it without lexing it) is plain code that
+/// lexing would leave this function's state unchanged by. Only ASCII letters, digits, `_`, spaces, tabs and
+/// `: < > , . * & ( )` are allowed, the parentheses balanced, with no word `fn`, not empty and not ending in a space or
+/// tab. So no comment (`/`), string (`"`), char literal or lifetime (`'`) or raw string (`#`) can start in it: rustc's
+/// lexer also reads all of it as code and ends it outside any comment or literal, as the rewrite assumes. Otherwise a
+/// `/*` in it would open a comment for rustc but not for the preprocessor, and a later `/*@ ... @*/` would be ghost
+/// text for VeriFast only. Nor can it move the block, bracket, parenthesis, function-body or whitespace tracking below.
+/// ASCII also makes its length in bytes its length in characters, which the rewrite relies on.
+fn rewrite_text_is_plain(text: &str) -> bool {
+    let mut parens: i32 = 0;
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b' ' | b'\t' | b':' | b'<' | b'>' | b',' | b'.' | b'*' | b'&' => {}
+            b'(' => parens += 1,
+            b')' => {
+                parens -= 1;
+                if parens < 0 {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    parens == 0
+        && !text.is_empty()
+        && !text.ends_with([' ', '\t'])
+        && !text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == "fn")
+}
+
 pub fn preprocess(
     input: &str,
     read_only: bool,
@@ -728,7 +757,7 @@ pub fn preprocess(
                                     if let Some(pos) = rest_of_line.find(">()) as *mut ") {
                                         let type_expr = &rest_of_line[..pos];
                                         let after = &rest_of_line[pos + ">()) as *mut ".len()..];
-                                        if after.starts_with(type_expr) {
+                                        if after.starts_with(type_expr) && rewrite_text_is_plain(type_expr) {
                                             // We have a match!
                                             let src_len = "alloc(Layout::new::<".len() + type_expr.len() + ">()) as *mut ".len() + type_expr.len();
                                             for _ in 0..src_len {
@@ -762,7 +791,7 @@ pub fn preprocess(
                                     if let Some(pos) = rest_of_line.find(" as *mut u8, Layout::new::<") {
                                         let ptr_expr = &rest_of_line[..pos];
                                         let after = &rest_of_line[pos + " as *mut u8, Layout::new::<".len()..];
-                                        if let Some(end_pos) = after.find(">())") {
+                                        if let Some(end_pos) = after.find(">())").filter(|&end_pos| rewrite_text_is_plain(ptr_expr) && rewrite_text_is_plain(&after[..end_pos])) {
                                             let type_expr = &after[..end_pos];
                                             // We have a match!
                                             let src_len = "dealloc(".len() + ptr_expr.len() + " as *mut u8, Layout::new::<".len() + type_expr.len() + ">())".len();
