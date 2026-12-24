@@ -1,0 +1,1 @@
+//@ pred lifetime_token(k: lifetime_t;) = true; //~should_fail

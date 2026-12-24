@@ -3626,11 +3626,21 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     match dialect with
       Some Cxx -> map_pred new_block_pred_map1 @ map_pred bases_constructed_map @ result
     | _ -> result
-  
+
+  (* The spec files declare predicates without a body (lifetime_token, for example). Their trusted lemmas say what these mean, so a Rust
+     program must not give them one. In C, the same thing is how a module implements the predicates of its header. *)
+  let check_not_declared_in_spec_file l p =
+    if is_rust && filepath = path then
+      match try_assoc p predfammap0 with
+        None -> ()
+      | Some (l0, _, _, _, _, _, _) ->
+        static_error l (Printf.sprintf "Predicate %s is declared in a spec file, at %s, so it cannot be declared or defined here." p (string_of_loc l0)) None
+
   let predfammap1 =
     let rec iter (pn,ilist) pm ds =
       match ds with
         PredFamilyDecl (l, p, tparams, arity, tes, inputParamCount, inductiveness)::ds -> let p=full_name pn p in
+        check_not_declared_in_spec_file l p;
         let ts = List.map (check_pure_type (pn,ilist) tparams Ghost) tes in
         begin
           match try_assoc2 p pm predfammap0 with
@@ -7556,6 +7566,8 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       match resolve Ghost (pn,ilist) l p predfammap with
         None -> static_error l ("No such predicate family: "^p) None
       | Some (p, (lfam, predfam_tparams, arity, ps, psymb, inputParamCount, inductiveness)) ->
+        (* p is looked up as an absolute name first, so this also catches an instance in a module with the name of a predicate of the prelude. *)
+        check_not_declared_in_spec_file l p;
         if fns = [] && language = CLang && l != lfam then begin
           nonabstract_predicates := (p, lfam, l)::!nonabstract_predicates
         end;
