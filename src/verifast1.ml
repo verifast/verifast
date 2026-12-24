@@ -6438,8 +6438,10 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       Some (l, gh, tparams, rt, ftxmap, xmap, pn, ilist, pre, post, terminates, predfammaps, ft_typeid) ->
       ft_typeid
     | None ->
-      let (_, _, _, _, _, _, _, _, _, _, ft_typeid) = List.assoc ftn functypemap0 in
-      ft_typeid
+      match try_assoc ftn functypemap0 with
+        Some (_, _, _, _, _, _, _, _, _, _, ft_typeid) -> ft_typeid
+      | None -> (* The type of a Rust fn item. Its name leaves out the generic arguments. *)
+        static_error l (Printf.sprintf "%sTaking the typeid of the type of a fn item ('%s') is not yet supported" (msg ()) ftn) None
     end
   | StaticLifetime -> static_lifetime_typeid_term
   | GhostTypeParam tn | BoundedGhostTypeParam (tn, _) | RealTypeParam tn  ->
