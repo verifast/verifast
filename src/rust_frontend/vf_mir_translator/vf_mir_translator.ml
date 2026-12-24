@@ -1475,9 +1475,11 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       @ List.init late_bound_generic_param_count (fun i ->
             Mir.GenArgLifetime "'erased")
     in
+    (* The generic arguments are left out here, so this type must not get a typeid (see typeid_of_core_core).
+       The prefix makes sure that no fn_type has this name. *)
     let vf_ty =
       Ast.ManifestTypeExpr
-        (loc, Ast.FuncType (translate_fn_name name substs_cpn))
+        (loc, Ast.FuncType ("fn item " ^ translate_fn_name name substs_cpn))
     in
     if substs = [] then Ok { Mir.vf_ty; interp = RustBelt.emp_ty_interp loc }
     else Ok { Mir.vf_ty; interp = RustBelt.emp_ty_interp loc }
@@ -3385,6 +3387,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               failwith "Todo: Rvalue::Cast"
               (*Todo @Nima: We need a better design (refactor) for passing different results of operand translation*)
           | `TrTypedConstantFn fn_def_ty_cpn ->
+              let has_non_lifetime_arg =
+                fn_def_ty_cpn.substs |> List.exists @@ fun (arg : D.generic_arg) ->
+                  match arg.kind with Lifetime _ -> false | _ -> true
+              in
+              if has_non_lifetime_arg then
+                (* The function's name leaves out the generic arguments, so it cannot stand for the function pointer:
+                   item::<u8> and item::<u64> would become the same value. Rust does not specify whether two
+                   instantiations, or even two uses of the same instantiation, give equal function pointers
+                   (an instantiation can be emitted more than once), so the function pointer is an unknown value.
+                   Nothing is lost: a function pointer chunk cannot be produced for a function with type parameters. *)
+                let unknown = Ast.CallExpr (loc, "std::verifast::unevaluated_constant", [ ty ], [], [], Static) in
+                Ok (`TrRvalueExpr (result_of_outcome loc unknown))
+              else
               let fn_name = fn_def_ty_cpn.id.name in
               Ok (`TrRvalueExpr (Ast.CastExpr (loc, ty, Var (loc, fn_name)))))
       | BinaryOp bin_op_data_cpn ->
