@@ -8,14 +8,14 @@ trait T {
 }
 
 const T: () = {
-    fn m() -> i64 {
+    fn m() -> i64 { //~should_fail
         5
     }
     pub fn g() -> i64
     //@ req true;
     //@ ens result == 1;
     {
-        unsafe { m() } //~should_fail
+        unsafe { m() }
     }
     ()
 };

@@ -1,0 +1,6 @@
+// A true description of part of the crate
+struct First;
+struct Second;
+mod f {
+    struct P { x: u8 }
+}

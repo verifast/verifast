@@ -72,6 +72,31 @@ verifast -ignore_unwind_paths -allow_dead_code std_lookalike/ok.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/nested_fn.rs
 verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/nested_fn.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/module_fn.rs
+cd same_path
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code type_in_module_and_fn.rs
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code type_in_blocks.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code type_in_fns.rs
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code static_in_module_and_fn.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code consts_in_bodies.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code type_in_statics.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code trait_in_module_and_fn.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code fn_in_trait_and_fn.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code variant_and_fn.rs
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code nested_generic_fn_and_trait_fn.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code nested_generic_fn_and_trait_fn.rs
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_in_module/main.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_in_module/main.rs
+  verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_and_inherent_fn/main.rs
+  verifast -ignore_unwind_paths -allow_dead_code helper_alloc_in_module/main.rs
+  verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code impl_fn_twins.rs
+  verifast -ignore_unwind_paths -allow_dead_code ok.rs
+  cd other_crate/module
+    cargo verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code
+  cd ../..
+  cd other_crate/twin
+    cargo verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code
+  cd ../..
+cd ..
 cd purely_unsafe
   verifast enum_discr.rs
   verifast -ignore_unwind_paths leftpad.rs

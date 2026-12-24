@@ -10,7 +10,7 @@ mod X {
 }
 
 const X: () = {
-    struct S;
+    struct S; //~should_fail
     impl S {
         fn m() -> i64 {
             5
@@ -21,7 +21,7 @@ const X: () = {
         //@ req true;
         //@ ens result == 1;
         {
-            unsafe { S::m() } //~should_fail
+            unsafe { S::m() }
         }
     }
     ()

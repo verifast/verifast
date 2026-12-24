@@ -41,6 +41,7 @@ extern crate rustc_span;
 
 mod hir_utils;
 mod preprocessor;
+mod same_paths;
 
 use rustc_borrowck::consumers::BodyWithBorrowckFacts;
 use rustc_driver::Compilation;
@@ -262,6 +263,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
             tcx,
             helper_ranges,
             reserved_name_fns: Vec::new(),
+            helper_fns: Vec::new(),
             structs: Vec::new(),
             ty_aliases: Vec::new(),
             trait_impls: Vec::new(),
@@ -308,6 +310,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
         vf_mir_capnp_builder.set_ty_aliases(visitor.ty_aliases);
         vf_mir_capnp_builder.set_trait_impls(visitor.trait_impls);
         vf_mir_capnp_builder.set_reserved_name_fns(visitor.reserved_name_fns);
+        vf_mir_capnp_builder.set_helper_fns(visitor.helper_fns);
         vf_mir_capnp_builder.add_bodies(bodies);
         let msg_cpn = vf_mir_capnp_builder.build(compiler);
         capnp::serialize::write_message(&mut ::std::io::stdout(), msg_cpn.borrow_inner())
@@ -373,6 +376,8 @@ struct HirVisitor<'tcx> {
     helper_ranges: Vec<(rustc_span::BytePos, rustc_span::BytePos)>,
     /// The other fns whose names start with a helper's prefix (see VfMir.reservedNameFns)
     reserved_name_fns: Vec<Span>,
+    /// The def paths of the helper fns that the preprocessor appended (see VfMir.helperFns)
+    helper_fns: Vec<String>,
     structs: Vec<LocalDefId>,
     ty_aliases: Vec<LocalDefId>,
     trait_impls: Vec<TraitImplInfo>,
@@ -394,8 +399,11 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
                 // translator knows the calls of them by their names. Only those are skipped, by where they are. A fn of the
                 // program with a helper's name prefix, e.g. a fn `VF_m` in the body of a fn `T`, was skipped too, and a call of
                 // it got the contract of whatever its def path names (here the fn `VF_m` of a trait `T`). VeriFast refuses
-                // such a fn (VfMir.reservedNameFns).
+                // such a fn (VfMir.reservedNameFns). The helpers appended to the file of a module `m` have paths such as
+                // `m::VF_free`; the translator knows them by their paths (VfMir.helperFns), and no other item may have such a
+                // path (VfMir.samePaths).
                 if self.helper_ranges.iter().any(|(lo, hi)| *lo <= item.span.lo() && item.span.hi() <= *hi) {
+                    self.helper_fns.push(self.tcx.def_path_str(item.owner_id.to_def_id()));
                     return;
                 }
                 if preprocessor::HELPER_NAME_PREFIXES.iter().any(|prefix| ident.as_str().starts_with(prefix)) {
@@ -709,6 +717,7 @@ use rustc_span::RemapPathScopeComponents;
         bodies: Vec<(mir::Body<'tcx>, Span)>,
         annots: LinkedList<Box<GhostRange>>,
         reserved_name_fns: Vec<Span>,
+        helper_fns: Vec<String>,
     }
 
     impl<'tcx: 'a, 'a> VfMirCapnpBuilder<'tcx> {
@@ -722,6 +731,7 @@ use rustc_span::RemapPathScopeComponents;
                 bodies: Vec::new(),
                 annots: LinkedList::new(),
                 reserved_name_fns: Vec::new(),
+                helper_fns: Vec::new(),
             }
         }
 
@@ -757,6 +767,10 @@ use rustc_span::RemapPathScopeComponents;
             self.reserved_name_fns = reserved_name_fns;
         }
 
+        pub(super) fn set_helper_fns(&mut self, helper_fns: Vec<String>) {
+            self.helper_fns = helper_fns;
+        }
+
         pub fn build(
             mut self,
             compiler: &Compiler,
@@ -782,8 +796,16 @@ use rustc_span::RemapPathScopeComponents;
                 .map(|def_id| tcx.def_path_str(def_id))
                 .collect();
             vf_mir_cpn.fill_local_foreign_fns(local_foreign_fns.iter().map(|s| s.as_str()));
+            vf_mir_cpn.fill_helper_fns(self.helper_fns.iter().map(|s| s.as_str()));
             self.encode_trait_impls(&mut vf_mir_cpn);
-            self.encode_mir(vf_mir_cpn);
+            self.encode_mir(vf_mir_cpn.reborrow());
+            // SOUNDNESS: after all paths have been written. See same_paths.rs.
+            let (same_paths, impl_fn_twins) = crate::same_paths::find(tcx);
+            vf_mir_cpn.fill_same_paths(&same_paths, |mut same_path_cpn, (span, message)| {
+                same_path_cpn.set_message(message);
+                Self::encode_span_data(tcx, &span.data(), same_path_cpn.init_span());
+            });
+            vf_mir_cpn.fill_impl_fn_twins(impl_fn_twins.iter().map(|s| s.as_str()));
             msg_cpn
         }
 
@@ -904,8 +926,8 @@ use rustc_span::RemapPathScopeComponents;
                         Self::encode_clause(&mut enc_ctx, clause, clause_cpn);
                     },
                 );
-                trait_impl_cpn.set_of_trait(&self.tcx.def_path_str(trait_impl.of_trait));
-                trait_impl_cpn.set_self_ty(&self.tcx.def_path_str(trait_impl.self_ty));
+                trait_impl_cpn.set_of_trait(&crate::same_paths::path(self.tcx, trait_impl.of_trait));
+                trait_impl_cpn.set_self_ty(&crate::same_paths::path(self.tcx, trait_impl.self_ty));
                 trait_impl_cpn.fill_items(&trait_impl.items, |mut item_cpn, item| {
                     item_cpn.set_name(&item.name); 
                     item_cpn.set_def_id(&item.def_id);
@@ -1179,7 +1201,7 @@ use rustc_span::RemapPathScopeComponents;
             adt_did: hir::def_id::DefId,
             mut adt_did_cpn: adt_def_id_cpn::Builder<'_>,
         ) {
-            adt_did_cpn.set_name(&enc_ctx.tcx.def_path_str(adt_did));
+            adt_did_cpn.set_name(&crate::same_paths::path(enc_ctx.tcx, adt_did));
         }
 
         fn encode_adt_def(
@@ -1332,7 +1354,7 @@ use rustc_span::RemapPathScopeComponents;
                             _ => todo!()
                         }
                     }));
-                    trait_cpn.set_def_id(&enc_ctx.tcx.def_path_str(trait_clause.trait_ref.def_id));
+                    trait_cpn.set_def_id(&crate::same_paths::path(enc_ctx.tcx, trait_clause.trait_ref.def_id));
                     trait_cpn.fill_args(trait_clause.trait_ref.args, |arg_cpn, arg| {
                         Self::encode_gen_arg(enc_ctx.tcx, enc_ctx, arg, arg_cpn);
                     });
@@ -1354,7 +1376,7 @@ use rustc_span::RemapPathScopeComponents;
                         }
                     }));
                     let mut proj_term_cpn = proj_cpn.reborrow().init_projection_term();
-                    proj_term_cpn.set_def_id(&enc_ctx.tcx.def_path_str(projection_clause.projection_term.expect_projection_def_id()));
+                    proj_term_cpn.set_def_id(&crate::same_paths::path(enc_ctx.tcx, projection_clause.projection_term.expect_projection_def_id()));
                     proj_term_cpn.fill_args(projection_clause.projection_term.args, |arg_cpn, arg| {
                         Self::encode_gen_arg(enc_ctx.tcx, enc_ctx, arg, arg_cpn);
                     });
@@ -1998,7 +2020,7 @@ use rustc_span::RemapPathScopeComponents;
                                 ty::ExistentialPredicate::Trait(trait_ref) => {
                                     if trait_ref.args.is_empty() {
                                         dynamic_ty_cpn.set_is_just_trait(true);
-                                        dynamic_ty_cpn.set_trait_def_id(&tcx.def_path_str(trait_ref.def_id));
+                                        dynamic_ty_cpn.set_trait_def_id(&crate::same_paths::path(tcx, trait_ref.def_id));
                                     }
                                 }
                                 _ => {}
@@ -2008,7 +2030,7 @@ use rustc_span::RemapPathScopeComponents;
                 }
                 ty::TyKind::Closure(def_id, gen_args) => {
                     let mut closure_ty_cpn = ty_kind_cpn.init_closure();
-                    closure_ty_cpn.set_def_id(&tcx.def_path_str(*def_id));
+                    closure_ty_cpn.set_def_id(&crate::same_paths::path(tcx, *def_id));
                     closure_ty_cpn.fill_substs(gen_args.iter(), |gen_arg_cpn, gen_arg| {
                         Self::encode_gen_arg(tcx, enc_ctx, gen_arg, gen_arg_cpn);
                     });
@@ -2031,7 +2053,7 @@ use rustc_span::RemapPathScopeComponents;
                         ty::AliasTyKind::Free { def_id } => (crate::vf_mir_capnp::AliasTyKind::Free, def_id),
                     };
                     alias_ty_cpn.set_kind(kind_cpn);
-                    alias_ty_cpn.set_def_id(&tcx.def_path_str(alias_def_id));
+                    alias_ty_cpn.set_def_id(&crate::same_paths::path(tcx, alias_def_id));
                     alias_ty_cpn.fill_args(alias_ty.args, |arg_cpn, arg| {
                         Self::encode_gen_arg(tcx, enc_ctx, arg, arg_cpn);
                     });
@@ -2136,7 +2158,7 @@ use rustc_span::RemapPathScopeComponents;
             substs: ty::GenericArgsRef<'tcx>,
             mut fn_def_ty_cpn: fn_def_ty_cpn::Builder<'_>,
         ) {
-            let def_path = tcx.def_path_str(*def_id);
+            let def_path = crate::same_paths::path(tcx, *def_id);
             let late_bound_generic_param_count =
                 tcx.fn_sig(*def_id).skip_binder().bound_vars().len();
             debug!(
@@ -2544,7 +2566,7 @@ use rustc_span::RemapPathScopeComponents;
                 }
                 mir::AggregateKind::Closure(def_id, gen_args) => {
                     let mut closure_data_cpn = agg_kind_cpn.init_closure();
-                    closure_data_cpn.set_closure_id(&enc_ctx.tcx.def_path_str(*def_id));
+                    closure_data_cpn.set_closure_id(&crate::same_paths::path(enc_ctx.tcx, *def_id));
                     closure_data_cpn.fill_gen_args(gen_args.iter(), |gen_arg_cpn, gen_arg| {
                         Self::encode_gen_arg(enc_ctx.tcx, enc_ctx, gen_arg, gen_arg_cpn);
                     });
@@ -2866,7 +2888,7 @@ use rustc_span::RemapPathScopeComponents;
                         Self::encode_ty(tcx, enc_ctx, *ty, val_cpn.init_ty());
                     } else {
                         let mut unevaluated_cpn = const_cpn.init_unevaluated();
-                        unevaluated_cpn.set_def(tcx.def_path_str(unevaluated_const.def).as_str());
+                        unevaluated_cpn.set_def(crate::same_paths::path(tcx, unevaluated_const.def).as_str());
                         unevaluated_cpn.fill_args(unevaluated_const.args, |arg_cpn, arg| {
                             Self::encode_gen_arg(tcx, enc_ctx, arg, arg_cpn);
                         });
@@ -2963,7 +2985,7 @@ use rustc_span::RemapPathScopeComponents;
             match alloc {
                 rustc_middle::mir::interpret::GlobalAlloc::Function{..} => global_alloc_cpn.set_function(()),
                 rustc_middle::mir::interpret::GlobalAlloc::VTable(_, _) => global_alloc_cpn.set_v_table(()),
-                rustc_middle::mir::interpret::GlobalAlloc::Static(def_id) => global_alloc_cpn.set_static(&tcx.def_path_str(def_id)),
+                rustc_middle::mir::interpret::GlobalAlloc::Static(def_id) => global_alloc_cpn.set_static(&crate::same_paths::path(tcx, def_id)),
                 rustc_middle::mir::interpret::GlobalAlloc::Memory(allocation) => {
                     let mut allocation_cpn = global_alloc_cpn.init_memory();
                     let alloc_bytes = allocation.inner().get_bytes_unchecked(AllocRange {

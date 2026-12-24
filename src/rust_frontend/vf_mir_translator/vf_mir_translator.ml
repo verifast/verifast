@@ -29,6 +29,11 @@ let uses_of_skipped_fns : (Ast.loc * string * string) list ref = ref []
    call of one, and each use of one as a value, in a body that is translated (and so verified), is refused here, whatever its name
    would resolve to. With and without -skip_specless_fns. *)
 let local_foreign_fn_paths : string list ref = ref []
+(* The def paths of the helper fns that the preprocessor appended to each file (VfMir.helperFns): `VF_free` in the crate root, and
+   `m::VF_free` in the file of a module `m`. The translator knows the calls of a helper by its own name (VeriFast_alloc, VF_free,
+   VeriFast_ghost_command), wherever it is. Another item cannot have a helper's path: VeriFast refuses two items with the same path
+   (VfMir.samePaths). *)
+let helper_fn_paths : string list ref = ref []
 let record_use_of_fn loc (emitted_name : string) (def_path : string) =
   if List.mem def_path !local_foreign_fn_paths then
     Ast.static_error loc
@@ -2423,6 +2428,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let fn_name = fn_def_ty_cpn.id.name in
           let substs_cpn = fn_def_ty_cpn.substs in
           let fn_name = translate_fn_name fn_name substs_cpn in
+          (* A helper that the preprocessor appended to the file of a module `m` is `m::VF_free` etc. It is the same fn as the
+             crate root's, so it is translated by its own name. See `helper_fn_paths`. *)
+          let fn_name =
+            if List.mem fn_def_ty_cpn.id.name !helper_fn_paths then
+              match String.rindex_opt fn_name ':' with
+              | Some i -> String.sub fn_name (i + 1) (String.length fn_name - i - 1)
+              | None -> fn_name
+            else fn_name
+          in
           let substs_cpn =
             substs_cpn
             @ List.init fn_def_ty_cpn.late_bound_generic_param_count
@@ -2810,12 +2824,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             in
             let phl = get_start_loc (Ast.lexed_loc call_loc) in
             let ghost_stmt =
-              List.find
-                (fun gs ->
-                  let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
-                  let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
-                  gsl_l = phl_l)
-                !State.ghost_stmts
+              match
+                List.find_opt
+                  (fun gs ->
+                    let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
+                    let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
+                    gsl_l = phl_l)
+                  !State.ghost_stmts
+              with
+              | Some ghost_stmt -> ghost_stmt
+              | None ->
+                  Ast.static_error call_loc
+                    "VeriFast_ghost_command is a helper function of VeriFast, which stands for a ghost command on the same line; there is none here."
+                    None
             in
             ([ ghost_stmt ], targets)
         | _ ->
@@ -8033,6 +8054,18 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             let* loc = translate_span_data span_cpn in
             Ast.static_error loc "VeriFast knows the items of the standard library by their paths, which start with std:: or core::. This gives such a path to another item, or another path to the standard library's items." None
       in
+      (* SOUNDNESS: so are all other items. Two different items with the same path (the fn `m` of a trait `T` and a fn `m` in the
+         block of a `const T`; a fn of a module `dep` and one of a crate `dep`; a helper fn that the preprocessor appended to the file
+         of a module and an item of the program) are refused, since one would get the other's spec or type. See same_paths.rs in
+         the exporter. *)
+      let* () =
+        match VfMirRd.VfMir.same_paths_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | same_path_cpn :: _ ->
+            let* loc = translate_span_data (VfMirRd.SamePath.span_get same_path_cpn) in
+            Ast.static_error loc (VfMirRd.SamePath.message_get same_path_cpn) None
+      in
+      helper_fn_paths := VfMirRd.VfMir.helper_fns_get_list vf_mir_cpn;
       (* SOUNDNESS: the exporter skips the fns with the name prefixes of the preprocessor's helpers, so they are not verified, and a
          call of one would get the contract of whatever its path names. See VfMir.reservedNameFns. *)
       let* () =
@@ -8152,6 +8185,28 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                <> BodyRd.DefKind.Closure)
       in
       (* It's okay to ignore closure bodies so long as we crash when we encounter closure types as function call generic arguments. *)
+      (* SOUNDNESS: two fns of trait impls with the same path (VfMir.implFnTwins), as with specialization, are accepted only if
+         neither has a spec and both are skipped (-skip_specless_fns): VeriFast would give a call of one the contract of the other.
+         See same_paths.rs in the exporter. *)
+      let* () =
+        let twins = VfMirRd.VfMir.impl_fn_twins_get_list vf_mir_cpn in
+        match
+          bodies_cpn
+          |> List.find_opt (fun body_cpn ->
+                 List.mem (BodyRd.def_path_get body_cpn) twins
+                 && (not Args.skip_specless_fns
+                    || not (Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn)))))
+        with
+        | None -> Ok ()
+        | Some body_cpn ->
+            let* loc = translate_span_data (BodyRd.fn_sig_span_get body_cpn) in
+            Ast.static_error loc
+              (Printf.sprintf
+                 "VeriFast knows functions by their paths, and two functions of trait impls have the path %s (as with \
+                  specialization). This is supported only with -skip_specless_fns, for functions without a spec."
+                 (BodyRd.def_path_get body_cpn))
+              None
+      in
       (* See `skipped_fn_paths` *)
       skipped_fn_paths :=
         if not Args.skip_specless_fns then []

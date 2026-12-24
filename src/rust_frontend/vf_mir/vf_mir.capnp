@@ -943,6 +943,19 @@ struct VfMir {
     # The fns of this crate, other than the helpers that the preprocessor added, whose names start with VeriFast_ or VF_ (the
     # helpers' prefixes). The exporter skips them, so VeriFast does not verify them.
     reservedNameFns @12: List(SpanData);
+    # The paths (as in FnDefTy.id) of the helper fns that the preprocessor appended to each file, e.g. `VF_free` in the crate
+    # root and `m::VF_free` in the file of a module `m`.
+    helperFns @13: List(Text);
+    # Different items with the same path. See same_paths.rs in the exporter.
+    samePaths @14: List(SamePath);
+    # The paths of the fns of this crate's trait impls that two such fns have, as two impls of one trait for one type can with
+    # specialization. VeriFast accepts them only if none has a spec.
+    implFnTwins @15: List(Text);
+}
+
+struct SamePath {
+    span @0: SpanData;
+    message @1: Text;
 }
 #Todo @Nima: For Clarity write a struct fields on top and then inner type definitions
 #Todo @Nima: Use a uniform naming. def_path for Rust style definition paths and Name for their corresponding translated names.
