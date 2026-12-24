@@ -6,6 +6,22 @@ module LocAux = Src_loc_aux
 
 module DecoderAux = Decoder_aux
 
+(* SOUNDNESS (a specless fn with the name of a spec item). Under -skip_specless_fns: the def paths of this crate's fns without a
+   spec, which are not verified. The code of a fn body calls a fn by its path, and VeriFast looks the path up by name. A skipped
+   fn has no declaration, so the name can be that of an item declared in a spec file (a crate-root `fn reborrow_ref_mut_implicit`,
+   as the prelude's), or reach one by VeriFast's lookup (`std::x` for `core::x`), and the call would get that item's trusted
+   contract, for a body that nobody checked. So each call of such a fn, and each use of it as a value, in a verified body, known
+   by the callee's def path (not by the name it is looked up by), is recorded in `uses_of_skipped_fns` with the name that the
+   translation uses, and VeriFast refuses each (Ast.rust_uses_of_unverified_fns). There is no exception for a name that the
+   translator declares (a trait fn, or an impl fn's prototype with the contract it inherits): a def path is a name, not the item.
+   A fn `m` in the body of a fn `T`, or in the block of a `const T`, has the path `T::m`, as the fn `m` of a trait `T` does, and so
+   does the inherent fn `m` of a struct `S` declared in the body of a fn `X` (`X::S::m`) and the fn `m` of a trait `S` of a
+   `mod X`. A call through a trait names the trait fn, which has no body or is verified, so it is not recorded. *)
+let skipped_fn_paths : string list ref = ref []
+let uses_of_skipped_fns : (Ast.loc * string * string) list ref = ref []
+let record_use_of_fn loc (emitted_name : string) (def_path : string) =
+  if List.mem def_path !skipped_fn_paths then uses_of_skipped_fns := (loc, emitted_name, def_path) :: !uses_of_skipped_fns
+
 module IntAux = struct
   module Make (StdintMod : sig
     type t
@@ -2398,6 +2414,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let fn_name, substs_cpn =
             Args.body_tr_defs_ctx.fn_specializer fn_name substs_cpn
           in
+          (* The callee by its def path (see `skipped_fn_paths`) *)
+          record_use_of_fn call_loc fn_name fn_def_ty_cpn.id.name;
           let* substs =
             ListAux.try_map
               (fun arg -> translate_generic_arg arg call_loc)
@@ -3386,6 +3404,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               (*Todo @Nima: We need a better design (refactor) for passing different results of operand translation*)
           | `TrTypedConstantFn fn_def_ty_cpn ->
               let fn_name = fn_def_ty_cpn.id.name in
+              record_use_of_fn loc fn_name fn_name;
               Ok (`TrRvalueExpr (Ast.CastExpr (loc, ty, Var (loc, fn_name)))))
       | BinaryOp bin_op_data_cpn ->
           let* operator, operandl, operandr =
@@ -8096,6 +8115,14 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                <> BodyRd.DefKind.Closure)
       in
       (* It's okay to ignore closure bodies so long as we crash when we encounter closure types as function call generic arguments. *)
+      (* See `skipped_fn_paths` *)
+      skipped_fn_paths :=
+        if not Args.skip_specless_fns then []
+        else
+          bodies_cpn
+          |> List.filter (fun body_cpn -> Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn)))
+          |> List.map BodyRd.def_path_get;
+      uses_of_skipped_fns := [];
       let bodies_cpn =
         if Args.skip_specless_fns then
           List.filter
@@ -8131,6 +8158,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let trait_impl_prototypes =
         compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
       in
+      (* See `skipped_fn_paths`. VeriFast refuses each use of a skipped fn, whatever its name would be looked up as. *)
+      Ast.rust_uses_of_unverified_fns :=
+        List.rev_map (fun (loc, emitted_name, _def_path) -> (loc, emitted_name)) !uses_of_skipped_fns;
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
          they need to be inside appropriate `ModuleDecl`s. `modularize_decl` does this. TODO: Generate the declarations inside the right

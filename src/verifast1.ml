@@ -4445,6 +4445,16 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | ProjectionType (t, traitName, traitArgs, assocTypeName) -> None
     | _ -> failwith ("sizedness_of_type: unexpected type " ^ string_of_type t)
 
+  (* SOUNDNESS (a specless fn with the name of a spec item): see Ast.rust_uses_of_unverified_fns. *)
+  let refuse_use_of_unverified_fn l g =
+    static_error l
+      (Printf.sprintf
+         "This uses %s, a function of this crate without a spec. With -skip_specless_fns it is not verified, so verified code cannot call \
+          it or use it as a value (nor by the contract of an item of a spec file with the same name: that is not this function's \
+          contract). Give it a spec."
+         g)
+      None
+
   let rec check_expr_core functypemap funcmap classmap interfmap (pn,ilist) tparams tenv (inAnnotation: bool option) e: (expr (* typechecked expression *) * type_ (* expression type *) * big_int option (* constant integer expression => value*)) =
     let (w, t, v) = check_expr_core_core functypemap funcmap classmap interfmap (pn,ilist) tparams tenv inAnnotation e in
     let t = unfold_inferred_type t in
@@ -4581,6 +4591,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
     | False l -> (e, boolt, None)
     | Null l -> (e, ObjType ("null", []), None)
     | Var (l, x) ->
+      if dialect = Some Rust && inAnnotation <> Some true && List.mem (l, x) !Ast.rust_uses_of_unverified_fns then refuse_use_of_unverified_fn l x;
       begin
       match try_assoc x tenv with
       | Some(RefType(t)) -> (WDeref (l, WVar (l, x, LocalVar), t), t, None)
@@ -5078,6 +5089,7 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           (targs, tpenv)
       in
       let func_call () =
+        if dialect = Some Rust && inAnnotation <> Some true && List.mem (l, g) !Ast.rust_uses_of_unverified_fns then refuse_use_of_unverified_fn l g;
         match try_assoc g tenv |> Option.map unfold_inferred_type with
           Some (PtrType (FuncType ftn)) ->
           let (_, gh, tparams, rt, ftxmap, xmap, pre, post, terminates, ft_predfammap, ft_typeid) =

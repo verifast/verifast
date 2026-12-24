@@ -56,8 +56,14 @@ type loc =
 | MacroParamExpansion of
     loc (* Parameter occurrence being expanded *)
     * loc (* Argument token *)
- 
+
 let dummy_loc = DummyLoc
+
+(** Set by the Rust frontend, under -skip_specless_fns: the calls (location, callee name as in the CallExpr) and fn item values
+    (location, name as in the Var) in the code of verified fn bodies that use a fn of the crate without a spec. Such a fn is not
+    verified and has no declaration, so its name could be looked up as an item of a spec file (the prelude's
+    `reborrow_ref_mut_implicit`, or `std::x` for `core::x`), whose trusted contract is not that fn's. VeriFast refuses each. *)
+let rust_uses_of_unverified_fns: (loc * string) list ref = ref []
 
 type quick_fix_kind =
   InsertTextAt of srcpos * string
