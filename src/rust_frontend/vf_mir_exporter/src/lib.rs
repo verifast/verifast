@@ -32,13 +32,18 @@ extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_borrowck;
 extern crate rustc_driver;
+extern crate rustc_errors;
+extern crate rustc_expand;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_interface;
+extern crate rustc_lexer;
 extern crate rustc_middle;
+extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
 
+mod cfg_removed;
 mod hir_utils;
 mod preprocessor;
 
@@ -112,6 +117,8 @@ struct SourceFile {
     path: Box<std::path::Path>,
     directives: Vec<Box<preprocessor::GhostRange>>,
     ghost_ranges: Vec<Box<preprocessor::GhostRange>>,
+    /// See preprocessor::misplaced_tags.
+    misplaced_tags: Vec<(u32, u32, &'static str)>,
 }
 
 struct SourceFiles {
@@ -133,6 +140,8 @@ impl SourceFiles {
         &mut self,
         all_directives: &mut Vec<Box<preprocessor::GhostRange>>,
         all_ghost_ranges: &mut Vec<Box<preprocessor::GhostRange>>,
+        files_with_ghost_ranges: &mut Vec<std::sync::Arc<rustc_span::SourceFile>>,
+        misplaced_tags: &mut Vec<(rustc_span::Span, &'static str)>,
         sm: &rustc_span::source_map::SourceMap,
     ) {
         let mut source_files = core::mem::replace(&mut self.source_files, Vec::new());
@@ -140,6 +149,13 @@ impl SourceFiles {
             let filename = rustc_span::FileName::Real(sm.path_mapping().to_real_filename(sm.working_dir(), &*source_file.path));
             let rustc_source_file = sm.get_source_file(&filename).unwrap();
             let start_pos = rustc_source_file.start_pos;
+            for (pos, len, message) in source_file.misplaced_tags.drain(..) {
+                let lo = start_pos + rustc_span::BytePos(pos);
+                misplaced_tags.push((rustc_span::Span::with_root_ctxt(lo, lo + rustc_span::BytePos(len)), message));
+            }
+            if !source_file.ghost_ranges.is_empty() {
+                files_with_ghost_ranges.push(rustc_source_file.clone());
+            }
             for mut directive in source_file.directives.drain(..) {
                 directive.set_span(start_pos);
                 all_directives.push(directive);
@@ -181,10 +197,12 @@ impl rustc_span::source_map::FileLoader for FileLoader {
             if self.read_only {
                 assert_eq!(preprocessed_contents, contents);
             }
+            let misplaced_tags = preprocessor::misplaced_tags(&preprocessed_contents);
             self.source_files.lock().unwrap().push(SourceFile {
                 path: path.into(),
                 directives,
                 ghost_ranges,
+                misplaced_tags,
             });
             Ok(preprocessed_contents)
         }
@@ -273,11 +291,23 @@ impl rustc_driver::Callbacks for CompilerCalls {
         let mut vf_mir_capnp_builder = vf_mir_builder::VfMirCapnpBuilder::new(tcx);
         let mut directives = Vec::new();
         let mut ghost_ranges = Vec::new();
+        let mut files_with_ghost_ranges = Vec::new();
+        let mut misplaced_tags = Vec::new();
         self.source_files.lock().unwrap().export_data(
             &mut directives,
             &mut ghost_ranges,
+            &mut files_with_ghost_ranges,
+            &mut misplaced_tags,
             tcx.sess.source_map(),
         );
+        // See preprocessor::misplaced_tags.
+        for (span, message) in &misplaced_tags {
+            tcx.dcx().struct_span_err(*span, *message).emit();
+        }
+        tcx.dcx().abort_if_errors();
+        // The ghost ranges in code that `#[cfg]` removes belong to no compiled item: they are dropped here, before anything
+        // else sees them (see cfg_removed).
+        cfg_removed::drop_removed_ghost_ranges(tcx, &files_with_ghost_ranges, &mut ghost_ranges);
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {
