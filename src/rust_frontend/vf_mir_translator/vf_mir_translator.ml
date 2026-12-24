@@ -6,6 +6,45 @@ module LocAux = Src_loc_aux
 
 module DecoderAux = Decoder_aux
 
+(* SOUNDNESS (a specless fn with the name of a spec item). Under -skip_specless_fns: the def paths of this crate's fns without a
+   spec, which are not verified. The code of a fn body calls a fn by its path, and VeriFast looks the path up by name. A skipped
+   fn has no declaration, so the name can be that of an item declared in a spec file (a crate-root `fn reborrow_ref_mut_implicit`,
+   as the prelude's), or reach one by VeriFast's lookup (`std::x` for `core::x`), and the call would get that item's trusted
+   contract, for a body that nobody checked. So each call of such a fn, and each use of it as a value, in a verified body, known
+   by the callee's def path (not by the name it is looked up by), is recorded in `uses_of_skipped_fns` with the name that the
+   translation uses, and VeriFast refuses each (Ast.rust_uses_of_unverified_fns). There is no exception for a name that the
+   translator declares (a trait fn, or an impl fn's prototype with the contract it inherits): a def path is a name, not the item.
+   A fn `m` in the body of a fn `T`, or in the block of a `const T`, has the path `T::m`, as the fn `m` of a trait `T` does, and so
+   does the inherent fn `m` of a struct `S` declared in the body of a fn `X` (`X::S::m`) and the fn `m` of a trait `S` of a
+   `mod X`. A call through a trait names the trait fn, which has no body or is verified, so it is not recorded. *)
+let skipped_fn_paths : string list ref = ref []
+let uses_of_skipped_fns : (Ast.loc * string * string) list ref = ref []
+(* SOUNDNESS (a use of a foreign fn of this crate). The def paths of this crate's fns that are declared in an `extern` block
+   (VfMir.localForeignFns). Such a fn has no body and no spec, and the translator declares nothing for it, so a call of it is looked
+   up by its path as a name, and whatever that name resolves to is not this fn: an item of a spec file (a root `fn reborrow_str_ref`
+   in an `extern` block got the prelude's trusted contract for the translator's own reborrow), a fn of this crate found by the
+   lookup of a name in the enclosing module (a call of a root foreign `labs` from `mod m` got `m::labs`'s contract), or a fn of this
+   crate with the same def path (a foreign `labs` declared in the body of `fn f` and a fn `labs` of a `mod f` are both `f::labs`).
+   A Rust program cannot declare a contract for such a fn: the ghost declarations of a .rs file declare only ghost items. So each
+   call of one, and each use of one as a value, in a body that is translated (and so verified), is refused here, whatever its name
+   would resolve to. With and without -skip_specless_fns. *)
+let local_foreign_fn_paths : string list ref = ref []
+(* The def paths of the helper fns that the preprocessor appended to each file (VfMir.helperFns): `VF_free` in the crate root, and
+   `m::VF_free` in the file of a module `m`. The translator knows the calls of a helper by its own name (VeriFast_alloc, VF_free,
+   VeriFast_ghost_command), wherever it is. Another item cannot have a helper's path: VeriFast refuses two items with the same path
+   (VfMir.samePaths). *)
+let helper_fn_paths : string list ref = ref []
+let record_use_of_fn loc (emitted_name : string) (def_path : string) =
+  if List.mem def_path !local_foreign_fn_paths then
+    Ast.static_error loc
+      (Printf.sprintf
+         "This uses %s, a function of this crate that is declared in an extern block. VeriFast has no contract for such a \
+          function, and its name can be looked up as that of another function (of a spec file, or of this crate), whose \
+          contract says nothing about the function that is linked."
+         def_path)
+      None;
+  if List.mem def_path !skipped_fn_paths then uses_of_skipped_fns := (loc, emitted_name, def_path) :: !uses_of_skipped_fns
+
 module IntAux = struct
   module Make (StdintMod : sig
     type t
@@ -2389,6 +2428,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let fn_name = fn_def_ty_cpn.id.name in
           let substs_cpn = fn_def_ty_cpn.substs in
           let fn_name = translate_fn_name fn_name substs_cpn in
+          (* A helper that the preprocessor appended to the file of a module `m` is `m::VF_free` etc. It is the same fn as the
+             crate root's, so it is translated by its own name. See `helper_fn_paths`. *)
+          let fn_name =
+            if List.mem fn_def_ty_cpn.id.name !helper_fn_paths then
+              match String.rindex_opt fn_name ':' with
+              | Some i -> String.sub fn_name (i + 1) (String.length fn_name - i - 1)
+              | None -> fn_name
+            else fn_name
+          in
           let substs_cpn =
             substs_cpn
             @ List.init fn_def_ty_cpn.late_bound_generic_param_count
@@ -2398,6 +2446,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
           let fn_name, substs_cpn =
             Args.body_tr_defs_ctx.fn_specializer fn_name substs_cpn
           in
+          (* The callee by its def path (see `skipped_fn_paths`) *)
+          record_use_of_fn call_loc fn_name fn_def_ty_cpn.id.name;
           let* substs =
             ListAux.try_map
               (fun arg -> translate_generic_arg arg call_loc)
@@ -2774,12 +2824,19 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             in
             let phl = get_start_loc (Ast.lexed_loc call_loc) in
             let ghost_stmt =
-              List.find
-                (fun gs ->
-                  let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
-                  let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
-                  gsl_l = phl_l)
-                !State.ghost_stmts
+              match
+                List.find_opt
+                  (fun gs ->
+                    let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
+                    let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
+                    gsl_l = phl_l)
+                  !State.ghost_stmts
+              with
+              | Some ghost_stmt -> ghost_stmt
+              | None ->
+                  Ast.static_error call_loc
+                    "VeriFast_ghost_command is a helper function of VeriFast, which stands for a ghost command on the same line; there is none here."
+                    None
             in
             ([ ghost_stmt ], targets)
         | _ ->
@@ -3386,6 +3443,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               (*Todo @Nima: We need a better design (refactor) for passing different results of operand translation*)
           | `TrTypedConstantFn fn_def_ty_cpn ->
               let fn_name = fn_def_ty_cpn.id.name in
+              record_use_of_fn loc fn_name fn_name;
               Ok (`TrRvalueExpr (Ast.CastExpr (loc, ty, Var (loc, fn_name)))))
       | BinaryOp bin_op_data_cpn ->
           let* operator, operandl, operandr =
@@ -7987,6 +8045,37 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       vf_directives
       |> List.iter (fun ({ span; raw } : Mir.annot) ->
              Args.report_should_fail raw (Ast.lexed_loc span));
+      (* SOUNDNESS: the items of the standard library are known by their paths, e.g. in the specs in std/lib.rsspec, and `core::x` is
+         taken for `std::x`. A crate module `core` with a fn `mem::size_of` got the contract of std::mem::size_of. *)
+      let* () =
+        match VfMirRd.VfMir.std_lookalikes_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | span_cpn :: _ ->
+            let* loc = translate_span_data span_cpn in
+            Ast.static_error loc "VeriFast knows the items of the standard library by their paths, which start with std:: or core::. This gives such a path to another item, or another path to the standard library's items." None
+      in
+      (* SOUNDNESS: so are all other items. Two different items with the same path (the fn `m` of a trait `T` and a fn `m` in the
+         block of a `const T`; a fn of a module `dep` and one of a crate `dep`; a helper fn that the preprocessor appended to the file
+         of a module and an item of the program) are refused, since one would get the other's spec or type. See same_paths.rs in
+         the exporter. *)
+      let* () =
+        match VfMirRd.VfMir.same_paths_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | same_path_cpn :: _ ->
+            let* loc = translate_span_data (VfMirRd.SamePath.span_get same_path_cpn) in
+            Ast.static_error loc (VfMirRd.SamePath.message_get same_path_cpn) None
+      in
+      helper_fn_paths := VfMirRd.VfMir.helper_fns_get_list vf_mir_cpn;
+      (* SOUNDNESS: the exporter skips the fns with the name prefixes of the preprocessor's helpers, so they are not verified, and a
+         call of one would get the contract of whatever its path names. See VfMir.reservedNameFns. *)
+      let* () =
+        match VfMirRd.VfMir.reserved_name_fns_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | span_cpn :: _ ->
+            let* loc = translate_span_data span_cpn in
+            Ast.static_error loc "VeriFast reserves the names that start with VeriFast_ or VF_ for its own helper functions, and does not verify a function with such a name. Rename this function." None
+      in
+      local_foreign_fn_paths := VfMirRd.VfMir.local_foreign_fns_get_list vf_mir_cpn;
       let* module_decls =
         ListAux.try_map translate_module
           (VfMirRd.VfMir.modules_get_list vf_mir_cpn)
@@ -8096,6 +8185,80 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                <> BodyRd.DefKind.Closure)
       in
       (* It's okay to ignore closure bodies so long as we crash when we encounter closure types as function call generic arguments. *)
+      (* SOUNDNESS: two fns of trait impls with the same path (VfMir.implFnTwins), as with specialization, are accepted only if
+         neither has a spec and both are skipped (-skip_specless_fns): VeriFast would give a call of one the contract of the other.
+         See same_paths.rs in the exporter. *)
+      let* () =
+        let twins = VfMirRd.VfMir.impl_fn_twins_get_list vf_mir_cpn in
+        match
+          bodies_cpn
+          |> List.find_opt (fun body_cpn ->
+                 List.mem (BodyRd.def_path_get body_cpn) twins
+                 && (not Args.skip_specless_fns
+                    || not (Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn)))))
+        with
+        | None -> Ok ()
+        | Some body_cpn ->
+            let* loc = translate_span_data (BodyRd.fn_sig_span_get body_cpn) in
+            Ast.static_error loc
+              (Printf.sprintf
+                 "VeriFast knows functions by their paths, and two functions of trait impls have the path %s (as with \
+                  specialization). This is supported only with -skip_specless_fns, for functions without a spec."
+                 (BodyRd.def_path_get body_cpn))
+              None
+      in
+      (* SOUNDNESS: under -skip_specless_fns, a fn without a spec is not verified. But a fn of a trait impl whose trait fn has a
+         spec inherits that spec, and verified code relies on it: through the trait (`<S as T>::m()`) and by generic code
+         (`X::m()` with `X: T`). So such a fn is refused if it has no spec of its own. This covers the traits of this crate, whose
+         specs the translator sees. Not covered: the trait fns of spec files (e.g. std's Iterator::next), and specless
+         `Drop::drop` impls, which verified code runs when it drops a value (std::ptr::drop_in_place); several verified examples
+         (safe_abstraction) rely on skipping those. *)
+      let* () =
+        if not Args.skip_specless_fns then Ok ()
+        else
+          let has_spec body_cpn = not (Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn))) in
+          let* specced_trait_fns =
+            traits_cpn
+            |> ListAux.try_map (fun trait_cpn ->
+                   let trait_name = TraitRd.name_get trait_cpn in
+                   let* required_fns = CapnpAux.ind_list_get_list (TraitRd.required_fns_get trait_cpn) in
+                   Ok
+                     (required_fns
+                     |> List.filter (fun required_fn_cpn ->
+                            not (Capnp.Array.is_empty (TraitRd.RequiredFn.contract_get required_fn_cpn)))
+                     |> List.map (fun required_fn_cpn ->
+                            Printf.sprintf "%s::%s" trait_name (TraitRd.RequiredFn.name_get required_fn_cpn))))
+          in
+          let specced_trait_fns =
+            List.flatten specced_trait_fns
+            @ (bodies_cpn
+              |> List.filter (fun body_cpn -> BodyRd.is_trait_fn_get body_cpn && has_spec body_cpn)
+              |> List.map BodyRd.def_path_get)
+          in
+          match
+            bodies_cpn
+            |> List.find_opt (fun body_cpn ->
+                   (not (has_spec body_cpn)) && List.mem (BodyRd.trait_fn_get body_cpn) specced_trait_fns)
+          with
+          | None -> Ok ()
+          | Some body_cpn ->
+              let* loc = translate_span_data (BodyRd.fn_sig_span_get body_cpn) in
+              Ast.static_error loc
+                (Printf.sprintf
+                   "This function implements %s, which has a spec, and verified code relies on that spec (through the trait, \
+                    or by generic code). It has no spec of its own, so with -skip_specless_fns it would not be verified. Give \
+                    it a spec."
+                   (BodyRd.trait_fn_get body_cpn))
+                None
+      in
+      (* See `skipped_fn_paths` *)
+      skipped_fn_paths :=
+        if not Args.skip_specless_fns then []
+        else
+          bodies_cpn
+          |> List.filter (fun body_cpn -> Capnp.Array.is_empty (ContractRd.annotations_get (BodyRd.contract_get body_cpn)))
+          |> List.map BodyRd.def_path_get;
+      uses_of_skipped_fns := [];
       let bodies_cpn =
         if Args.skip_specless_fns then
           List.filter
@@ -8131,6 +8294,9 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let trait_impl_prototypes =
         compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
       in
+      (* See `skipped_fn_paths`. VeriFast refuses each use of a skipped fn, whatever its name would be looked up as. *)
+      Ast.rust_uses_of_unverified_fns :=
+        List.rev_map (fun (loc, emitted_name, _def_path) -> (loc, emitted_name)) !uses_of_skipped_fns;
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
          they need to be inside appropriate `ModuleDecl`s. `modularize_decl` does this. TODO: Generate the declarations inside the right
