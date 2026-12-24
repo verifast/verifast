@@ -741,10 +741,12 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       end $. fun h elems ->
       let init =
         match name with
+        (* Rust: nothing is said about the fields. `of_u8s_` gives none if any field is uninitialized, so it doesn't say what the other fields are. *)
+        | "close_struct" when dialect = Some Rust -> Uninitialized
         | "close_struct" ->
           begin match List.assoc sn structmap with
-          | _, _, Some (_, fields_map, _), _, _ -> 
-            let of_bytes_symb = get_pure_func_symb (match dialect with Some Rust -> "of_u8s_" | _ -> "of_chars_") in
+          | _, _, Some (_, fields_map, _), _, _ ->
+            let of_bytes_symb = get_pure_func_symb "of_chars_" in
             let terms = [typeid_of_core l env (StructType (sn, targs)); elems] in
             MaybeUninitTerm (mk_app of_bytes_symb terms)
           | _ -> Uninitialized
@@ -764,10 +766,14 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       eval_h h env w $. fun h env pointerTerm ->
       consume_c_object_core_core l real_unit_pat pointerTerm (StructType (sn, targs)) h env true true @@ fun _ h (Some struct_value) ->
       assume_has_type l env pointerTerm (StructType (sn, targs)) @@ fun () ->
-      let bytes_of_struct_term = 
-        let bytes_of_symb = get_pure_func_symb (match dialect with Some Rust -> "u8s__of" | _ -> "chars__of") in
-        let terms = [typeid_of_core l env (StructType (sn, targs)); struct_value] in
-        mk_app bytes_of_symb terms 
+      let bytes_of_struct_term =
+        match dialect with
+          Some Rust ->
+          (* Nothing is said about the bytes: fields can be uninitialized here, and then the bytes are not those of a value of the struct type. *)
+          get_unique_var_symb "bytes" (list_type (option_type u8Type))
+        | _ ->
+          let terms = [typeid_of_core l env (StructType (sn, targs)); struct_value] in
+          mk_app (get_pure_func_symb "chars__of") terms
       in
       let length_symb = get_pure_func_symb "length" in
       let size = struct_size l env sn targs in
