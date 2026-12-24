@@ -17,6 +17,55 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -allow_dead_code cfg_removed_ghost.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_next_fn_refused.rs
+verifast -allow_dead_code cfg_removed_two_defs.rs
+verifast -rustc_args "--cfg kani" -allow_dead_code cfg_removed_two_defs.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_two_defs_refused.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_mod_pred_refused.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed_ghost_after_refused.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_same_line.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_if.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_unsafe.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_in_arm.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_brace_macro.rs
+verifast -allow_dead_code -allow_should_fail cfg_removed/after_while.rs
+!verifast -allow_dead_code cfg_removed_attr_ghost_refused.rs
+!verifast -allow_dead_code cfg_removed/attr_block.rs
+!verifast -allow_dead_code cfg_removed/attr_let.rs
+!verifast -allow_dead_code cfg_removed/macro_args_tt.rs
+!verifast -allow_dead_code cfg_removed/macro_args_block.rs
+!verifast -allow_dead_code cfg_removed/macro_args_nested.rs
+!verifast -allow_dead_code cfg_removed/macro_args_plain.rs
+!verifast -allow_dead_code cfg_removed/macro_rules_rep_attr.rs
+!verifast -allow_dead_code cfg_removed/macro_rules_tt_attr.rs
+!verifast -allow_dead_code cfg_removed/return_tag.rs
+verifast -allow_dead_code cfg_removed/inner_attr.rs
+!verifast -allow_dead_code cfg_removed/macro_meta_var_ignore.rs
+!verifast -allow_dead_code cfg_removed/macro_meta_var_ignore_cfg_attr.rs
+!verifast -allow_dead_code cfg_removed/const_block.rs
+!verifast -allow_dead_code cfg_removed/array_length.rs
+verifast -allow_dead_code cfg_removed/macro_body.rs
+verifast -allow_dead_code ghost_tags/two_on_one_line.rs
+verifast -allow_dead_code ghost_tags/stmt_macro.rs
+verifast -allow_dead_code ghost_tags/block_like_before_ghost.rs
+!verifast -allow_dead_code ghost_tags/matcher_from_var.rs
+!verifast -allow_dead_code ghost_tags/cfg_through_var_bang.rs
+!verifast -allow_dead_code ghost_tags/column.rs
+!verifast -allow_dead_code ghost_tags/const_item.rs
+!verifast -allow_dead_code ghost_tags/forged_tag.rs
+!verifast -allow_dead_code ghost_tags/moved_by_macro.rs
+!verifast -allow_dead_code ghost_tags/semi_from_macro.rs
+!verifast -allow_dead_code ghost_tags/local_hygiene.rs
+!verifast -allow_dead_code ghost_tags/def_site_hygiene.rs
+!verifast -allow_dead_code ghost_tags/tail_or_statement.rs
+!verifast -allow_dead_code ghost_tags/const_location.rs
+begin_sequential
+rustc --edition 2021 --crate-type proc-macro cfg_removed/strip_cfg.rs --out-dir cfg_removed/target
+!verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_attr_macro_refused.rs
+!verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_disagree_mod.rs
+!verifast -rustc_args "--edition=2021 -L cfg_removed/target" -allow_dead_code cfg_removed_disagree_fn.rs
+end_sequential
 begin_sequential
 cd unverified
   cd platform

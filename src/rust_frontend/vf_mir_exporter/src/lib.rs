@@ -30,17 +30,26 @@
 
 extern crate rustc_abi;
 extern crate rustc_ast;
+extern crate rustc_ast_pretty;
 extern crate rustc_borrowck;
 extern crate rustc_driver;
+extern crate rustc_errors;
+extern crate rustc_expand;
 extern crate rustc_hir;
 extern crate rustc_index;
 extern crate rustc_interface;
+extern crate rustc_lexer;
 extern crate rustc_middle;
+extern crate rustc_parse;
 extern crate rustc_session;
 extern crate rustc_span;
 
+mod cfg_removed;
+mod ghost_tags;
 mod hir_utils;
 mod preprocessor;
+mod tag_free_bodies;
+mod tag_free_expansion;
 
 use rustc_borrowck::consumers::BodyWithBorrowckFacts;
 use rustc_driver::Compilation;
@@ -98,9 +107,20 @@ pub fn run_compiler() -> std::process::ExitCode {
         // Todo @Nima: Find the correct sysroot by yourself. for now we get it as an argument.
         // See filesearch::get_or_default_sysroot()
 
+        // See tag_free_expansion and tag_free_bodies: the crate as rustc expands and analyses it without the ghost
+        // command tags.
+        let (reference_expansion, reference_analysis) = if preprocess_mode == PreprocessMode::Preprocess {
+            let (expansion, analysis) = tag_free_expansion::reference_session(&rustc_args);
+            (Some(expansion), Some(analysis))
+        } else {
+            (None, None)
+        };
         let mut callbacks = CompilerCalls {
             source_files: Box::leak(Box::new(std::sync::Mutex::new(SourceFiles::new()))),
             preprocess_mode,
+            reference_expansion,
+            expansion: None,
+            reference_analysis,
         };
         // Call the Rust compiler with our callbacks.
         trace!("Calling the Rust Compiler with args: {:?}", rustc_args);
@@ -112,6 +132,8 @@ struct SourceFile {
     path: Box<std::path::Path>,
     directives: Vec<Box<preprocessor::GhostRange>>,
     ghost_ranges: Vec<Box<preprocessor::GhostRange>>,
+    /// See preprocessor::misplaced_tags.
+    misplaced_tags: Vec<(u32, u32, &'static str)>,
 }
 
 struct SourceFiles {
@@ -133,6 +155,8 @@ impl SourceFiles {
         &mut self,
         all_directives: &mut Vec<Box<preprocessor::GhostRange>>,
         all_ghost_ranges: &mut Vec<Box<preprocessor::GhostRange>>,
+        files_with_ghost_ranges: &mut Vec<std::sync::Arc<rustc_span::SourceFile>>,
+        misplaced_tags: &mut Vec<(rustc_span::Span, &'static str)>,
         sm: &rustc_span::source_map::SourceMap,
     ) {
         let mut source_files = core::mem::replace(&mut self.source_files, Vec::new());
@@ -140,6 +164,13 @@ impl SourceFiles {
             let filename = rustc_span::FileName::Real(sm.path_mapping().to_real_filename(sm.working_dir(), &*source_file.path));
             let rustc_source_file = sm.get_source_file(&filename).unwrap();
             let start_pos = rustc_source_file.start_pos;
+            for (pos, len, message) in source_file.misplaced_tags.drain(..) {
+                let lo = start_pos + rustc_span::BytePos(pos);
+                misplaced_tags.push((rustc_span::Span::with_root_ctxt(lo, lo + rustc_span::BytePos(len)), message));
+            }
+            if !source_file.ghost_ranges.is_empty() {
+                files_with_ghost_ranges.push(rustc_source_file.clone());
+            }
             for mut directive in source_file.directives.drain(..) {
                 directive.set_span(start_pos);
                 all_directives.push(directive);
@@ -181,10 +212,12 @@ impl rustc_span::source_map::FileLoader for FileLoader {
             if self.read_only {
                 assert_eq!(preprocessed_contents, contents);
             }
+            let misplaced_tags = preprocessor::misplaced_tags(&preprocessed_contents);
             self.source_files.lock().unwrap().push(SourceFile {
                 path: path.into(),
                 directives,
                 ghost_ranges,
+                misplaced_tags,
             });
             Ok(preprocessed_contents)
         }
@@ -200,6 +233,11 @@ impl rustc_span::source_map::FileLoader for FileLoader {
 struct CompilerCalls {
     source_files: &'static std::sync::Mutex<SourceFiles>,
     preprocess_mode: PreprocessMode,
+    /// See tag_free_expansion: the crate as expanded without the tags (None if that has errors), and with them.
+    reference_expansion: Option<Option<Vec<tag_free_expansion::Printed>>>,
+    expansion: Option<Vec<tag_free_expansion::Printed>>,
+    /// See tag_free_bodies: what rustc decided about the crate without the tags (None if that has errors).
+    reference_analysis: Option<Option<tag_free_bodies::Analysed>>,
 }
 
 impl rustc_driver::Callbacks for CompilerCalls {
@@ -220,6 +258,24 @@ impl rustc_driver::Callbacks for CompilerCalls {
         // config.override_queries = Some(override_queries);
     }
 
+    fn after_expansion<'tcx>(&mut self, _compiler: &Compiler, tcx: TyCtxt<'tcx>) -> Compilation {
+        if self.reference_expansion.is_some() {
+            let tags: Vec<(Box<std::path::Path>, Vec<u32>)> = self
+                .source_files
+                .lock()
+                .unwrap()
+                .source_files
+                .iter()
+                .map(|file| {
+                    let tags = file.ghost_ranges.iter().flat_map(|gr| [gr.tag, gr.block_end_tag]).flatten().collect();
+                    (file.path.clone(), tags)
+                })
+                .collect();
+            self.expansion = Some(tag_free_expansion::print_expanded_crate(tcx, &tags));
+        }
+        Compilation::Continue
+    }
+
     // In this callback we trigger borrow checking of all functions and obtain
     // the result.
     fn after_analysis<'tcx>(
@@ -228,6 +284,8 @@ impl rustc_driver::Callbacks for CompilerCalls {
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
         compiler.sess.psess.dcx().abort_if_errors();
+        // See tag_free_bodies. This reads the MIR bodies, so it comes before they are taken below.
+        let analysis = self.reference_analysis.as_ref().map(|_| tag_free_bodies::print_analysed_crate(tcx, true));
         /*** Collecting Annotations */
         // TODO: Get comments from preprocessor
 
@@ -273,11 +331,36 @@ impl rustc_driver::Callbacks for CompilerCalls {
         let mut vf_mir_capnp_builder = vf_mir_builder::VfMirCapnpBuilder::new(tcx);
         let mut directives = Vec::new();
         let mut ghost_ranges = Vec::new();
+        let mut files_with_ghost_ranges = Vec::new();
+        let mut misplaced_tags = Vec::new();
         self.source_files.lock().unwrap().export_data(
             &mut directives,
             &mut ghost_ranges,
+            &mut files_with_ghost_ranges,
+            &mut misplaced_tags,
             tcx.sess.source_map(),
         );
+        // See preprocessor::misplaced_tags.
+        for (span, message) in &misplaced_tags {
+            tcx.dcx().struct_span_err(*span, *message).emit();
+        }
+        tcx.dcx().abort_if_errors();
+        // The ghost ranges in code that `#[cfg]` removes belong to no compiled item: they are dropped here, before anything
+        // else sees them (see cfg_removed).
+        cfg_removed::drop_removed_ghost_ranges(tcx, &files_with_ghost_ranges, &mut ghost_ranges);
+        // The tags change no other code (see tag_free_expansion), and each one is where its ghost command is (see
+        // ghost_tags).
+        if let (Some(reference), Some(expansion)) = (&self.reference_expansion, &self.expansion) {
+            tag_free_expansion::check(tcx, expansion, reference);
+            tcx.dcx().abort_if_errors();
+        }
+        ghost_tags::check_ghost_tags(tcx, &ghost_ranges);
+        tcx.dcx().abort_if_errors();
+        // The tags change nothing that rustc decides after expansion either (see tag_free_bodies).
+        if let (Some(reference), Some(analysis)) = (&self.reference_analysis, &analysis) {
+            tag_free_bodies::check(tcx, analysis, reference);
+            tcx.dcx().abort_if_errors();
+        }
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {

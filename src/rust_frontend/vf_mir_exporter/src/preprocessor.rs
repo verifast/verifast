@@ -78,6 +78,11 @@ pub struct GhostRange {
     end: SrcPos,
     contents: String,
     span: Option<rustc_span::Span>,
+    /// The position (in the text that rustc sees) of the ghost command tag that the preprocessor wrote for this range,
+    /// if any, and of the tag that it wrote before the closing brace of a block of ghost declarations. (Without tags, see
+    /// preprocess_without_tags, where they would be.)
+    pub tag: Option<u32>,
+    pub block_end_tag: Option<u32>,
 }
 
 impl GhostRange {
@@ -149,9 +154,165 @@ const VF_SYNTHETIC_FIRST_TOKENS_LEN: u32 = VF_SYNTHETIC_FIRST_TOKENS.len() as u3
 const VF_GHOST_CMD_TAG: &str = "crate::VeriFast_ghost_command();";
 const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
 
+/// SOUNDNESS: for rustc without VeriFast, the ghost command tags are not there. Going by the tokens of the preprocessed
+/// text `output`, the tags that are refused, with why:
+/// - in the arguments of a macro or of an attribute, or in a pattern of a macro_rules: which tokens there are can matter
+///   (`wrap! { #[cfg(kani)] //@ assert true; { return 0; } }`: the macro's output has the attribute on the tag, so the
+///   block that rustc removes is compiled),
+/// - that follow an outer attribute: the attribute would be that of the tag instead of that of the code after it,
+/// - that follow any token other than `;`, `{`, `}` or the `]` of an inner attribute: there, the tag need not be a
+///   statement of its own. After `return` (`return //@ assert true;` then `g();`), the tag is what is returned, and the
+///   code after it is dead to VeriFast but not to rustc. In the body of a macro_rules, the token before the tag can be
+///   the end of an attribute that comes in through a variable (`$(#[$a])* //@ assert true;`, or `$h $a` with the tts `#`
+///   and `[cfg(kani)]`), which is not seen as an attribute here,
+/// - in or right after a `${..}` (a metavariable expression of a macro): `${ignore($x)}` expands to nothing, so in
+///   `#[cfg(kani)] ${ignore($x)} //@ assert true;` the attribute is that of the tag after expansion, although the token
+///   before the tag is a `}`. In the body of a macro, every other token is either copied as it is, or is part of a
+///   variable (`$x`, `$crate`, `$$`), which ends in a name or a `$`, or of a repetition (`$(..)*`), which ends in `*`,
+///   `+` or `?`, and these are refused by the rule above. So the token before a tag that is let through is still the
+///   token before it after expansion,
+/// - in an inline `const { .. }` block or in the length of an array `[x; ..]`: that code is not part of the fn's body,
+///   so VeriFast would not run the ghost command at all.
+/// Each is given as (position in the text that rustc sees, which has CRLF as LF; length; message).
+pub fn misplaced_tags(output: &str) -> Vec<(u32, u32, &'static str)> {
+    use rustc_lexer::TokenKind;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Group {
+        Code,
+        Opaque,     // The arguments of a macro or of an attribute, or a pattern of a macro_rules
+        MacroRules, // The rules of a macro_rules
+        MetaVarExpr, // `${..}`
+        Const,       // An inline `const { .. }`, or an array `[x; ..]` once its `;` is seen
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Attribute {
+        No,
+        Outer, // `#[..]`
+        Inner, // `#![..]`
+    }
+    // Idents that are not the name of a macro if a `!` follows. (As a raw identifier, they can be.)
+    const KEYWORDS: [&str; 13] =
+        ["if", "return", "match", "while", "in", "break", "else", "let", "mut", "as", "move", "const", "yield"];
+    // rustc's position of output offset `offset`: rustc reads `\r\n` as `\n`.
+    let rustc_pos = |offset: usize| (offset - output[..offset].matches("\r\n").count()) as u32;
+    let mut errors = Vec::new();
+    // With the attribute that the group is that of, if any, and whether it is a `[..]`
+    let mut groups: Vec<(Group, Attribute, bool)> = Vec::new();
+    // The last three tokens, not counting whitespace and comments; whether the last one is a name.
+    let mut last: [&str; 3] = ["", "", ""];
+    let mut last_is_name = [false; 3];
+    // The attribute that the last token ends, if any.
+    let mut after_attribute = Attribute::No;
+    // Whether the last token ends a `${..}`.
+    let mut after_meta_var_expr = false;
+    let mut pos = rustc_lexer::strip_shebang(output).unwrap_or(0);
+    for token in rustc_lexer::tokenize(&output[pos..], rustc_lexer::FrontmatterAllowed::No) {
+        let start = pos;
+        pos += token.len as usize;
+        let text = &output[start..pos];
+        match token.kind {
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => continue,
+            _ => {}
+        }
+        if text == "crate" && output[start..].starts_with(VF_GHOST_CMD_TAG) {
+            let message = if groups.iter().any(|(group, _, _)| *group == Group::Opaque)
+                || groups.last().is_some_and(|(group, _, _)| *group == Group::MacroRules)
+            {
+                Some("Ghost commands are not supported in the arguments of a macro")
+            } else if after_meta_var_expr || groups.iter().any(|(group, _, _)| *group == Group::MetaVarExpr) {
+                Some("Ghost commands are not supported in or right after a `${..}` of a macro: it can expand to nothing")
+            } else if groups.iter().any(|(group, _, _)| *group == Group::Const) {
+                Some("Ghost commands are not supported in a `const { .. }` block or an array length: VeriFast does not verify that code as part of the function")
+            } else if after_attribute == Attribute::Outer {
+                Some("Ghost commands are not supported between an attribute and the code that it is for")
+            } else if !(matches!(last[2], ";" | "{" | "}") || after_attribute == Attribute::Inner) {
+                Some("Ghost commands are only supported where a statement can start: after `;`, `{`, `}` or an inner attribute")
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                errors.push((rustc_pos(start), VF_GHOST_CMD_TAG_LEN, message));
+            }
+        }
+        after_attribute = Attribute::No;
+        after_meta_var_expr = false;
+        match text {
+            "(" | "[" | "{" => {
+                let attribute = if text != "[" {
+                    Attribute::No
+                } else if last[2] == "#" {
+                    Attribute::Outer
+                } else if last[1] == "#" && last[2] == "!" {
+                    Attribute::Inner
+                } else {
+                    Attribute::No
+                };
+                // In the rules of a macro, the name of another one can be `${concat(..)}` or a repetition such as `$($x)*`.
+                let is_macro = last[2] == "!" && (last_is_name[1] || matches!(last[1], "}" | "*" | "+" | "?"));
+                let is_macro_rules = last_is_name[2] && last[1] == "!" && last[0] == "macro_rules";
+                let is_decl_macro = last_is_name[2] && last[1] == "macro";
+                let group = match groups.last() {
+                    Some((Group::MacroRules, _, _)) => {
+                        if last[1] == "=" && last[2] == ">" { Group::Code } else { Group::Opaque }
+                    }
+                    _ if is_macro_rules => Group::MacroRules,
+                    _ if attribute != Attribute::No || is_macro || is_decl_macro => Group::Opaque,
+                    _ if text == "{" && last[2] == "$" => Group::MetaVarExpr,
+                    _ if text == "{" && last[2] == "const" => Group::Const,
+                    _ => Group::Code,
+                };
+                groups.push((group, attribute, text == "["));
+            }
+            ")" | "]" | "}" => {
+                if let Some((group, attribute, _)) = groups.pop() {
+                    after_attribute = attribute;
+                    after_meta_var_expr = group == Group::MetaVarExpr;
+                }
+            }
+            ";" => {
+                // In code, a `;` right in a `[..]` is that of an array `[x; n]`: what follows is the length.
+                if let Some(top) = groups.last_mut() {
+                    if top.0 == Group::Code && top.2 {
+                        top.0 = Group::Const;
+                    }
+                }
+            }
+            _ => {}
+        }
+        last = [last[1], last[2], text];
+        let is_name = match token.kind {
+            // The variable of a macro can have a keyword as its name, as in `$match! { .. }`.
+            TokenKind::Ident => last[1] == "$" || !KEYWORDS.contains(&text),
+            TokenKind::RawIdent => true,
+            _ => false,
+        };
+        last_is_name = [last_is_name[1], last_is_name[2], is_name];
+    }
+    errors
+}
+
 pub fn preprocess(
     input: &str,
     read_only: bool,
+    directives: &mut Vec<Box<GhostRange>>,
+    ghost_ranges: &mut Vec<Box<GhostRange>>,
+) -> String {
+    preprocess_with(input, read_only, true, directives, ghost_ranges)
+}
+
+/// The text that rustc would read without the ghost command tags (everything else that the preprocessor does is done),
+/// and the positions in it where the tags would be. See tag_free_expansion.
+pub fn preprocess_without_tags(input: &str) -> (String, Vec<u32>) {
+    let mut ghost_ranges = Vec::new();
+    let output = preprocess_with(input, false, false, &mut Vec::new(), &mut ghost_ranges);
+    let positions = ghost_ranges.iter().flat_map(|gr| [gr.tag, gr.block_end_tag]).flatten().collect();
+    (output, positions)
+}
+
+fn preprocess_with(
+    input: &str,
+    read_only: bool,
+    with_tags: bool,
     directives: &mut Vec<Box<GhostRange>>,
     ghost_ranges: &mut Vec<Box<GhostRange>>,
 ) -> String {
@@ -236,8 +397,11 @@ pub fn preprocess(
                                 ghost_range.block_end = Some(cs.pos);
                                 open_blocks.pop();
                                 if !read_only && ghost_range.kind == GhostRangeKind::BlockDecls {
-                                    output.push_str(VF_GHOST_CMD_TAG);
-                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                    ghost_range.block_end_tag = Some(cs.pos.byte_pos);
+                                    if with_tags {
+                                        output.push_str(VF_GHOST_CMD_TAG);
+                                        cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                    }
                                 }
                             }
                         }
@@ -278,10 +442,14 @@ pub fn preprocess(
                                         cs.pos.column -= 3;
                                         let start = cs.pos;
                                         let in_fn_body = fn_body_brace_depth != -1;
+                                        let mut tag = None;
                                         if !read_only {
                                             if in_fn_body {
-                                                output.push_str(VF_GHOST_CMD_TAG);
-                                                cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                tag = Some(cs.pos.byte_pos);
+                                                if with_tags {
+                                                    output.push_str(VF_GHOST_CMD_TAG);
+                                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                }
                                             } else if start_of_whitespace.byte_pos == 0 {
                                                 output.push_str(VF_SYNTHETIC_FIRST_TOKENS);
                                                 cs.pos.byte_pos += VF_SYNTHETIC_FIRST_TOKENS_LEN;
@@ -343,6 +511,8 @@ pub fn preprocess(
                                             span: None,
                                             kind,
                                             block_end: None,
+                                            tag,
+                                            block_end_tag: None,
                                         }));
                                         ghost_range_seen_since_last_token = true;
                                     }
@@ -380,6 +550,8 @@ pub fn preprocess(
                                             span: None,
                                             kind: GhostRangeKind::Regular,
                                             block_end: None,
+                                            tag: None,
+                                            block_end_tag: None,
                                         }));
                                         loop {
                                             match cs.peek() {
@@ -445,6 +617,8 @@ pub fn preprocess(
                                     span: None,
                                     kind: GhostRangeKind::Regular,
                                     block_end: None,
+                                    tag: None,
+                                    block_end_tag: None,
                                 });
                                 let mut is_ghost_range = false;
                                 let is_ghost_cmd;
@@ -464,8 +638,11 @@ pub fn preprocess(
                                             };
                                             if is_ghost_cmd {
                                                 if !read_only {
-                                                    output.push_str(VF_GHOST_CMD_TAG);
-                                                    cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                    ghost_range.tag = Some(cs.pos.byte_pos);
+                                                    if with_tags {
+                                                        output.push_str(VF_GHOST_CMD_TAG);
+                                                        cs.pos.byte_pos += VF_GHOST_CMD_TAG_LEN;
+                                                    }
                                                 }
                                             } else {
                                                 is_generic_args = match cs.peek() {

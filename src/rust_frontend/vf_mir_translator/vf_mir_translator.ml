@@ -1940,6 +1940,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
   module TrBody (Args : sig
     val var_id_trs_map_ref : var_id_trs_map ref
     val ghost_stmts : Ast.stmt list
+    val ghost_stmt_keys : ((string * int * int) * Ast.stmt) list
     val body_imp_loc : Ast.loc
     val body_tr_defs_ctx : body_tr_defs_ctx
   end) =
@@ -2773,13 +2774,17 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
               (ln, col)
             in
             let phl = get_start_loc (Ast.lexed_loc call_loc) in
+            (* See ghost_stmt_keys in translate_body. *)
             let ghost_stmt =
-              List.find
-                (fun gs ->
-                  let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
-                  let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
-                  gsl_l = phl_l)
-                !State.ghost_stmts
+              match List.assoc_opt (fst (Ast.lexed_loc call_loc)) Args.ghost_stmt_keys with
+              | Some gs -> gs
+              | None ->
+                  List.find
+                    (fun gs ->
+                      let gsl = get_start_loc Ast.(gs |> stmt_loc |> lexed_loc) in
+                      let (gsl_l, gsl_c), (phl_l, phl_c) = (gsl, phl) in
+                      gsl_l = phl_l)
+                    !State.ghost_stmts
             in
             ([ ghost_stmt ], targets)
         | _ ->
@@ -4902,6 +4907,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let* fn_sig_loc = translate_span_data (fn_sig_span_get body_cpn) in
     let ghost_stmts_cpn = ghost_stmts_get_list body_cpn in
     let* ghost_stmts = ListAux.try_map translate_ghost_stmt ghost_stmts_cpn in
+    let unsorted_ghost_stmts = ghost_stmts in
     let* ghost_stmts =
       ListAux.try_sort LocAux.compare_err_desc
         (fun s1 s2 ->
@@ -4937,6 +4943,38 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       ListAux.try_map translate_loop_spec_block
         (loop_spec_blocks_get_list body_cpn)
     in
+    (* Each ghost command's tag (the call of VeriFast_ghost_command) is written at the start of its ghost range, and
+       the tag at the end of a block of ghost declarations at its closing brace, in the text that rustc reads. So a tag
+       call's start (in that text, which the spans give, unlike the ghost statements' own locations) names its ghost
+       statement exactly, also when there are several on one line. *)
+    let rustc_start (annot_cpn : AnnotationRd.t) =
+      let* span = translate_span_data (AnnotationRd.span_get annot_cpn) in
+      let (Ast.Lexed (start, _)) = span in
+      Ok start
+    in
+    let* ghost_stmt_keys =
+      let* regular_starts = ListAux.try_map rustc_start ghost_stmts_cpn in
+      let* decl_block_starts =
+        ListAux.try_map
+          (fun gdb_cpn -> rustc_start (BodyRd.GhostDeclBlock.start_get gdb_cpn))
+          (ghost_decl_blocks_get_list body_cpn)
+      in
+      let decl_block_ends =
+        ghost_decl_blocks
+        |> List.map @@ fun (Ast.BlockStmt (_, _, _, closeBraceLoc, _)) ->
+           fst (Ast.lexed_loc closeBraceLoc)
+      in
+      let* loop_spec_starts =
+        ListAux.try_map
+          (fun lsb_cpn -> rustc_start (BodyRd.LoopSpecBlock.start_get lsb_cpn))
+          (loop_spec_blocks_get_list body_cpn)
+      in
+      Ok
+        (List.combine decl_block_starts ghost_decl_block_start_stmts
+        @ List.combine decl_block_ends ghost_decl_block_end_stmts
+        @ List.combine loop_spec_starts loop_spec_blocks
+        @ List.combine regular_starts unsorted_ghost_stmts)
+    in
     let ghost_stmts =
       ghost_decl_block_start_stmts @ ghost_decl_block_end_stmts @ loop_spec_blocks @ ghost_stmts
     in
@@ -4945,6 +4983,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     let open TrBody (struct
       let var_id_trs_map_ref = var_id_trs_map_ref
       let ghost_stmts = ghost_stmts
+      let ghost_stmt_keys = ghost_stmt_keys
       let body_imp_loc = imp_loc
       let body_tr_defs_ctx = body_tr_defs_ctx
     end) in
