@@ -17,6 +17,10 @@ verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
 verifast use_decls_in_modules.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code local_auto_lemma.rs
+verifast -allow_should_fail auto_lemma_prototype.rs
+verifast -allow_should_fail auto_lemma_prototype_mutual.rs
+verifast auto_lemma_prototype_ok.rs
 begin_sequential
 cd unverified
   cd platform
