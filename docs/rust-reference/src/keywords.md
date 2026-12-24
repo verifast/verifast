@@ -16,6 +16,11 @@ In annotations, these words, in addition to Rust's keywords, are recognized as k
 > `truncating` `type_pred_decl` `type_pred_def` `typedef` `typeid`\
 > `unloadable_module`
 
+A Rust identifier that is one of these words, such as a parameter or a field named `pred`, can be written inside
+annotations between backquotes: `` `pred` `` is the identifier `pred`, wherever an identifier can appear (for example
+``<P>.own(t, `pred`)`` for a parameter `pred: P`). After a `.`, and before the `:` of a field in a struct expression,
+the backquotes may be left out (`s.pred`), since only a field name can be meant there.
+
 These are the additional operators recognized inside annotations:
 
 >  `&*&` `|->` `|-?->` `@`

@@ -7649,6 +7649,83 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         match_type_lists env' rest1 rest2
     | _ -> None
 
+  (* ty[env], for a type of an impl's clauses whose parameters are all bound by env. None if one is not, or if the type has a
+     form that is not handled: then the caller does not use it. *)
+  let rec subst_match_env_ty env (ty : Vf_mir_decoder.ty) : Vf_mir_decoder.ty option =
+    let open Vf_mir_decoder in
+    let s = subst_match_env_ty env in
+    let ss = subst_match_env_gen_args env in
+    match ty.kind with
+    | Param x -> List.assoc_opt x env.type_env
+    | Bool | Int _ | UInt _ | Float _ | Char | Str | Never -> Some ty
+    | Adt ({ substs } as adt) -> ss substs >>= fun substs -> Some { kind = Adt { adt with substs } }
+    | RawPtr ({ ty = ty1 } as p) -> s ty1 >>= fun ty1 -> Some { kind = RawPtr { p with ty = ty1 } }
+    | Ref ({ region; ty = ty1 } as r) ->
+        subst_match_env_region env region >>= fun region ->
+        s ty1 >>= fun ty1 -> Some { kind = Ref { r with region; ty = ty1 } }
+    | Slice ty1 -> s ty1 >>= fun ty1 -> Some { kind = Slice ty1 }
+    | Array ({ elem_ty; size = { kind = Value _ } } as a) -> s elem_ty >>= fun elem_ty -> Some { kind = Array { a with elem_ty } }
+    | Tuple tys ->
+        List.fold_right (fun ty acc -> acc >>= fun tys -> s ty >>= fun ty -> Some (ty :: tys)) tys (Some []) >>= fun tys ->
+        Some { kind = Tuple tys }
+    | Alias ({ kind = Projection; args } as a) -> ss args >>= fun args -> Some { kind = Alias { a with args } }
+    | _ -> None
+
+  and subst_match_env_region env (r : Vf_mir_decoder.region) : Vf_mir_decoder.region option =
+    match List.assoc_opt r.id env.lifetime_env with
+    | Some id -> Some { id }
+    | None -> if r.id = "'static'" || r.id = "'static" then Some r else None
+
+  and subst_match_env_gen_args env (args : Vf_mir_decoder.generic_arg list) : Vf_mir_decoder.generic_arg list option =
+    List.fold_right
+      (fun (arg : Vf_mir_decoder.generic_arg) acc ->
+        acc >>= fun args ->
+        let arg' : Vf_mir_decoder.generic_arg option =
+          match arg.kind with
+          | Lifetime r -> subst_match_env_region env r >>= fun r -> Some ({ kind = Lifetime r } : Vf_mir_decoder.generic_arg)
+          | Type ty -> subst_match_env_ty env ty >>= fun ty -> Some ({ kind = Type ty } : Vf_mir_decoder.generic_arg)
+          | Const { kind = Param { name } } -> List.assoc_opt name env.const_env >>= fun c -> Some ({ kind = Const c } : Vf_mir_decoder.generic_arg)
+          | Const { kind = Value _ } -> Some arg
+          | Const _ -> None
+        in
+        arg' >>= fun arg -> Some (arg :: args))
+      args (Some [])
+
+  (* Extends env, which binds the parameters of an impl that its header mentions, to the type parameters that occur only in a
+     projection clause `<X as Tr<..>>::A == T` of the impl, with T a parameter: T := <X[env] as Tr<..>>::A. That is the type
+     rustc gives T for the instance of the impl that the header matched: the clause holds for it, and the alias stands for one
+     type. None if a parameter of the impl remains unbound. (The erased lifetimes in T's copy of X are inferred apart from
+     those in I's.) *)
+  let bind_params_from_projection_clauses env (generics : Vf_mir_decoder.generic_param_def list)
+      (clauses : Vf_mir_decoder.clause list) =
+    let is_bound env ({ name; kind } : Vf_mir_decoder.generic_param_def) =
+      match kind with
+      | Lifetime -> List.mem_assoc name env.lifetime_env
+      | Type -> List.mem_assoc name env.type_env
+      | Const -> List.mem_assoc name env.const_env
+    in
+    let rec iter env =
+      let env' =
+        List.fold_left
+          (fun env (clause : Vf_mir_decoder.clause) ->
+            match clause with
+            | Projection { projection_term = { def_id; args }; term = Ty { kind = Param x }; bound_regions = [] }
+              when (not (List.mem_assoc x env.type_env))
+                   && List.exists (fun ({ name; kind } : Vf_mir_decoder.generic_param_def) -> name = x && kind = Type) generics ->
+                begin match subst_match_env_gen_args env args with
+                | None -> env
+                | Some args ->
+                    { env with type_env = (x, { Vf_mir_decoder.kind = Alias { kind = Projection; def_id; args } }) :: env.type_env }
+                end
+            | _ -> env)
+          env clauses
+      in
+      if List.for_all (is_bound env') generics then Some env'
+      else if List.length env'.type_env = List.length env.type_env then None
+      else iter env'
+    in
+    iter env
+
   let compute_trait_impl_fn_specialisations trait_impls =
     trait_impls
     |> Util.flatmap
@@ -7670,6 +7747,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                       match_gen_arg_lists empty_match_env gen_args trait_substs
                     with
                     | None -> None
+                    | Some env ->
+                    (* A type parameter of the impl that the header does not mention, but a projection clause does
+                       (`impl<T, I: Tr<Item = T>> Iterator for S<I>`): T := <I as Tr>::Item, with I as matched. If a
+                       parameter is still unbound, the call is not routed, and the trait fn's own spec is used. *)
+                    match bind_params_from_projection_clauses env generics clauses with
+                    | None ->
+                        if List.mem "specializer" Args.verbose_flags then
+                          Printf.printf "INFO: Trait impl fn specialisation: did not route a call of %s to the impl for %s: a parameter of the impl is bound neither by its header nor by a projection clause\n" trait_fn_name self_ty;
+                        None
                     | Some env ->
                         let substs' : Vf_mir_decoder.generic_arg list =
                           generics
