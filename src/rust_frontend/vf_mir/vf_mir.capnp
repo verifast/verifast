@@ -908,7 +908,8 @@ struct TraitImpl {
     isNegative @5: Bool;
     ofTrait @0: Text;
     genArgs @8: List(GenericArg); # The first argument is the self type
-    selfTy @1: Text;
+    selfTy @1: Text; # For a self type that is a path to an ADT, the ADT's def path; otherwise the self type as printed by rustc
+    selfTyIsStructPath @9: Bool; # Whether the self type is written as a path to a struct
     generics @6: List(GenericParamDef);
     clauses @7: List(Clause);
     items @2: List(TraitImplItem);

@@ -6113,6 +6113,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
     of_trait : string;
     gen_args : Vf_mir_decoder.generic_arg list;
     self_ty : string;
+    self_ty_is_struct_path : bool;
     generics : Vf_mir_decoder.generic_param_def list;
     clauses : Vf_mir_decoder.clause list;
     items : D.trait_impl_item list;
@@ -7567,6 +7568,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
              @@ gen_args_get_list trait_impl_cpn
            in
            let self_ty = self_ty_get trait_impl_cpn in
+           let self_ty_is_struct_path = self_ty_is_struct_path_get trait_impl_cpn in
            let generics =
              List.map Vf_mir_decoder.decode_generic_param_def
              @@ generics_get_list trait_impl_cpn
@@ -7587,6 +7589,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                 of_trait;
                 gen_args;
                 self_ty;
+                self_ty_is_struct_path;
                 generics;
                 clauses;
                 items;
@@ -7651,6 +7654,8 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
 
   let compute_trait_impl_fn_specialisations trait_impls =
     trait_impls
+    (* Calls are rerouted only to impls whose self type is written as a path to a struct. *)
+    |> List.filter (fun { self_ty_is_struct_path } -> self_ty_is_struct_path)
     |> Util.flatmap
          (fun { of_trait; gen_args; self_ty; generics; clauses; items } ->
            items
@@ -8129,7 +8134,10 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let traits_and_body_decls = traits_decls @ List.map snd body_decls in
       let debug_infos = VF0.DbgInfoRustFe debug_infos in
       let trait_impl_prototypes =
-        compute_trait_impl_prototypes adt_defs traits_and_body_decls trait_impls
+        compute_trait_impl_prototypes adt_defs traits_and_body_decls
+          (List.filter
+             (fun { self_ty_is_struct_path } -> self_ty_is_struct_path)
+             trait_impls)
       in
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
