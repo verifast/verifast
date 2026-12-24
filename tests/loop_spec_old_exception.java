@@ -127,6 +127,26 @@ class Test {
     }
     //@ open pv(_);
   }
+
+  // A ghost local named old_x declared after x must not hide the loop's own old_x where `ensures` is assumed after the
+  // loop (see ../loop_spec_old_exits.c). Before, y == 7 was assumed while y == 0 at run time, and never() was reached
+  // (master too).
+  static void ghost_local_after_x()
+  //@ requires true;
+  //@ ensures true;
+  {
+    int x = 0;
+    int y = 0;
+    //@ int old_x = 100;
+    while (x < 3)
+    //@ requires 0 <= x &*& x <= 3;
+    //@ ensures old_x <= 3 || y == 7;
+    {
+      x = x + 1;
+      y = y;
+    }
+    if (y != 7) never(); //~ should_fail
+  }
 }
 
 //@ predicate pv(int v) = true;

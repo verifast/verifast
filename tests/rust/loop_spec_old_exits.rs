@@ -217,4 +217,42 @@ unsafe fn pattern_variable_other_name()
     //@ open pv(_);
 }
 
+// A binding named old_x made after x (here a ghost local) must not hide the loop's own old_x where `ens` is assumed after
+// the loop: `ens` is checked with the loop's own old_x (x at the start of the pass, at most 3), so it must be assumed with
+// it too. Before, `old_x <= 3 || y == 7` was assumed about the ghost local (100), and never() was reached at run time with
+// y == 0 (master too).
+unsafe fn ghost_local_after_x()
+//@ req true;
+//@ ens true;
+{
+    let mut x: i32 = 0;
+    let mut y: i32 = 0;
+    //@ let old_x = 100;
+    loop {
+        /*@ req 0 <= x &*& x <= 3; ens old_x <= 3 || y == 7; @*/
+        if x >= 3 { break; }
+        x = x + 1;
+        y = y + 0;
+    }
+    if y != 7 { never(); } //~should_fail
+}
+
+/*@
+// The same in a lemma: before, it verified and proved `false` (master too).
+lem ghost_local_after_x_in_lemma()
+    req true;
+    ens false; //~should_fail
+{
+    let x = 0;
+    let old_x = 100;
+    while x < 3
+        req 0 <= x &*& x <= 3;
+        ens old_x <= 3;
+        decreases 3 - x;
+    {
+        x = x + 1;
+    }
+}
+@*/
+
 fn main() {}

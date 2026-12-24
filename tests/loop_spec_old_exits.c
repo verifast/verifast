@@ -351,3 +351,86 @@ void pattern_variable_other_name()
   }
   //@ open pv(_);
 }
+
+// A binding named old_x made after x (here a ghost local) must not hide the loop's own old_x where `ensures` is assumed
+// after the loop: `ensures` is checked with the loop's own old_x (x at the start of the pass, at most 3), so it must be
+// assumed with it too. Before, `old_x <= 3 || y == 7` was assumed about the ghost local (100), so y == 7 was assumed while
+// y == 0 at run time, and never() was reached (master too).
+void ghost_local_after_x()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  int y = 0;
+  //@ int old_x = 100;
+  while (x < 3)
+  //@ requires 0 <= x &*& x <= 3;
+  //@ ensures old_x <= 3 || y == 7;
+  {
+    x = x + 1;
+    y = y;
+  }
+  if (y != 7) never(); //~ should_fail
+}
+
+// The same with old_x bound by `open` after x.
+void open_pattern_after_x()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  int y = 0;
+  //@ close pv(100);
+  //@ open pv(?old_x);
+  while (x < 3)
+  //@ requires 0 <= x &*& x <= 3;
+  //@ ensures old_x <= 3 || y == 7;
+  {
+    x = x + 1;
+    y = y;
+  }
+  if (y != 7) never(); //~ should_fail
+}
+
+// The same with old_x bound by an earlier loop's `ensures` (its pattern variables stay in scope after it).
+void earlier_loop_ensures_pattern()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  int y = 0;
+  int i = 0;
+  //@ close pv(100);
+  while (i < 1)
+  //@ requires pv(100) &*& 0 <= i &*& i <= 1;
+  //@ ensures pv(?old_x) &*& old_x == 100 &*& i == 1;
+  {
+    i = i + 1;
+  }
+  while (x < 3)
+  //@ requires 0 <= x &*& x <= 3;
+  //@ ensures old_x <= 3 || y == 7;
+  {
+    x = x + 1;
+    y = y;
+  }
+  //@ open pv(_);
+  if (y != 7) never(); //~ should_fail
+}
+
+// After the loop, the ghost local named old_x is the one seen again, and the loop's `ensures` was assumed with the loop's
+// own old_x: both facts hold together.
+void ghost_local_after_x_ok()
+//@ requires true;
+//@ ensures true;
+{
+  int x = 0;
+  //@ int old_x = 100;
+  while (x < 3)
+  //@ requires 0 <= x &*& x <= 3;
+  //@ ensures x == 3 &*& old_x <= 3;
+  {
+    x = x + 1;
+  }
+  //@ assert x == 3 &*& old_x == 100;
+}
