@@ -10,8 +10,9 @@
 //! SOUNDNESS: so rustc expands the crate a second time, in a session of its own, from the same files without the tags (all
 //! other preprocessing is kept). The two expanded crates must print the same once the tag statements are taken out (and
 //! the tag tokens in the bodies of macro definitions, which are not code: what they produce is compared where they are
-//! expanded). Each identifier is printed with the marks of its syntax context, so that two identifiers that print the
-//! same but resolve differently (one written by a macro, one passed to it) differ. A tag that is not a statement of its
+//! expanded). Each identifier is printed with the marks of its syntax context and the macro of each mark, so that two
+//! identifiers that print the same but resolve differently (one written by a macro, one passed to it, or two written by
+//! different macros) differ. A tag that is not a statement of its
 //! own, or that has an attribute, is not taken out, so it makes the crates differ.
 //!
 //! Two differences are not real ones, so they are normalized away in both crates:
@@ -20,14 +21,19 @@
 //!   then the tail, or takes the call's `;`, in one crate and not in the other. In the crate with the tags it is a
 //!   statement followed by another one, so rustc requires its type to be `()`, and then `e` and `e;` do the same thing.
 //!   So such a statement (one whose expression ends where, in the text, a ghost command's tag follows) is printed as
-//!   `e;` in both. Since ghost_tags checks that each tag is a statement of the block that holds it in the text, nothing
-//!   between `e` and the tag can have been changed by a macro.
+//!   `e;` in both. This is lenient: where the tag does not end up as a statement after `e` (a macro dropped it), `e` can
+//!   be a tail of another type in one crate. tag_free_bodies compares the types, so it refuses that case.
 //! - Whether the `;` of a statement macro stays as an empty statement depends on the last statement of its output, which
 //!   can be a tag. Empty statements are left out. One does nothing. One after a block-like `e` at the end of a block makes
 //!   `e` a statement, which rustc requires to have type `()`, so leaving it out does not change what the block does.
 //!
-//! Spans are not compared: they matter for `line!()`, `column!()` and `file!()`, which are expanded to literals before
-//! printing, and otherwise only for diagnostics and panic locations.
+//! Spans are not compared here: they matter for `line!()`, `column!()` and `file!()`, which are expanded to literals
+//! before printing, for `Location::caller()` in code that rustc evaluates at compile time, which tag_free_bodies checks,
+//! and otherwise only for diagnostics and panic locations.
+//!
+//! Equal text does not mean equal code: a name can resolve differently, and the normalization of a block-like statement
+//! before a tag is right only for an expression of type `()`. tag_free_bodies compares what rustc decides after name
+//! resolution and type checking. This check comes first because its messages point at the expansion that differs.
 
 use rustc_ast as ast;
 use rustc_ast::mut_visit::{self, MutVisitor};
@@ -120,17 +126,25 @@ impl MutVisitor for Normalizer {
 }
 
 /// Prints each identifier with the marks of its syntax context: the expansions (numbered in the order in which rustc
-/// collects the macro calls, which is the same in both sessions as long as the calls are the same) and transparencies.
-struct Hygiene;
+/// collects the macro calls, which is the same in both sessions as long as the calls are the same), their
+/// transparencies, and the kind and definition of the macro of each expansion (two macros can write the same text, and
+/// a name that they write resolves where the macro is defined).
+struct Hygiene<'tcx> {
+    tcx: TyCtxt<'tcx>,
+}
 
-impl PpAnn for Hygiene {
+impl<'tcx> PpAnn for Hygiene<'tcx> {
     fn post(&self, state: &mut State<'_>, node: AnnNode<'_>) {
         if let AnnNode::Ident(ident) = node {
             let marks = ident.span.ctxt().marks();
             if !marks.is_empty() {
                 let marks: Vec<String> = marks
                     .iter()
-                    .map(|(expn, transparency)| format!("{}:{:?}", expn.local_id.as_u32(), transparency))
+                    .map(|(expn, transparency)| {
+                        let data = expn.expn_data();
+                        let def = data.macro_def_id.map(|def_id| self.tcx.def_path_debug_str(def_id));
+                        format!("{}:{:?}:{:?}:{:?}", expn.local_id.as_u32(), transparency, data.kind, def)
+                    })
                     .collect();
                 state.s.space();
                 state.synth_comment(marks.join(","));
@@ -152,7 +166,7 @@ fn print(tcx: TyCtxt<'_>, attrs: ast::AttrVec, items: Vec<Box<ast::Item>>) -> St
         &krate,
         rustc_span::FileName::Custom(String::new()),
         String::new(),
-        &Hygiene,
+        &Hygiene { tcx },
         false,
         tcx.sess.edition(),
         &tcx.sess.psess.attr_id_generator,
@@ -260,6 +274,7 @@ impl rustc_span::source_map::FileLoader for TagFreeFileLoader {
 
 struct ReferenceCalls {
     printed: Option<Vec<Printed>>,
+    analysed: Option<crate::tag_free_bodies::Analysed>,
     tags: std::sync::Arc<std::sync::Mutex<Vec<(Box<Path>, Vec<u32>)>>>,
 }
 
@@ -270,21 +285,29 @@ impl rustc_driver::Callbacks for ReferenceCalls {
         config.psess_created = Some(Box::new(|psess| psess.dcx().make_silent()));
     }
     fn after_expansion<'tcx>(&mut self, _compiler: &rustc_interface::interface::Compiler, tcx: TyCtxt<'tcx>) -> rustc_driver::Compilation {
+        if tcx.dcx().has_errors().is_some() {
+            return rustc_driver::Compilation::Stop;
+        }
+        let tags = std::mem::take(&mut *self.tags.lock().unwrap());
+        self.printed = Some(print_expanded_crate(tcx, &tags));
+        rustc_driver::Compilation::Continue
+    }
+    fn after_analysis<'tcx>(&mut self, _compiler: &rustc_interface::interface::Compiler, tcx: TyCtxt<'tcx>) -> rustc_driver::Compilation {
         if tcx.dcx().has_errors().is_none() {
-            let tags = std::mem::take(&mut *self.tags.lock().unwrap());
-            self.printed = Some(print_expanded_crate(tcx, &tags));
+            self.analysed = Some(crate::tag_free_bodies::print_analysed_crate(tcx, false));
         }
         rustc_driver::Compilation::Stop
     }
 }
 
-/// Expands the crate in a session of its own, with the same arguments, from the files without the tags. None if that
-/// session has errors.
-pub fn reference_expansion(rustc_args: &[String]) -> Option<Vec<Printed>> {
-    let mut calls = ReferenceCalls { printed: None, tags: Default::default() };
+/// Compiles the crate in a session of its own, with the same arguments, from the files without the tags, up to the end
+/// of rustc's analysis. Returns the expanded crate (see print_expanded_crate) and what rustc decided about it (see
+/// tag_free_bodies). Each is None if that session has errors by then.
+pub fn reference_session(rustc_args: &[String]) -> (Option<Vec<Printed>>, Option<crate::tag_free_bodies::Analysed>) {
+    let mut calls = ReferenceCalls { printed: None, analysed: None, tags: Default::default() };
     match rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(rustc_args, &mut calls)) {
-        Ok(()) => calls.printed,
-        Err(_) => None,
+        Ok(()) => (calls.printed, calls.analysed),
+        Err(_) => (calls.printed, None),
     }
 }
 

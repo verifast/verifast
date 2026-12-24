@@ -48,6 +48,7 @@ mod cfg_removed;
 mod ghost_tags;
 mod hir_utils;
 mod preprocessor;
+mod tag_free_bodies;
 mod tag_free_expansion;
 
 use rustc_borrowck::consumers::BodyWithBorrowckFacts;
@@ -106,17 +107,20 @@ pub fn run_compiler() -> std::process::ExitCode {
         // Todo @Nima: Find the correct sysroot by yourself. for now we get it as an argument.
         // See filesearch::get_or_default_sysroot()
 
-        // See tag_free_expansion: the crate as rustc expands it without the ghost command tags.
-        let reference_expansion = if preprocess_mode == PreprocessMode::Preprocess {
-            Some(tag_free_expansion::reference_expansion(&rustc_args))
+        // See tag_free_expansion and tag_free_bodies: the crate as rustc expands and analyses it without the ghost
+        // command tags.
+        let (reference_expansion, reference_analysis) = if preprocess_mode == PreprocessMode::Preprocess {
+            let (expansion, analysis) = tag_free_expansion::reference_session(&rustc_args);
+            (Some(expansion), Some(analysis))
         } else {
-            None
+            (None, None)
         };
         let mut callbacks = CompilerCalls {
             source_files: Box::leak(Box::new(std::sync::Mutex::new(SourceFiles::new()))),
             preprocess_mode,
             reference_expansion,
             expansion: None,
+            reference_analysis,
         };
         // Call the Rust compiler with our callbacks.
         trace!("Calling the Rust Compiler with args: {:?}", rustc_args);
@@ -232,6 +236,8 @@ struct CompilerCalls {
     /// See tag_free_expansion: the crate as expanded without the tags (None if that has errors), and with them.
     reference_expansion: Option<Option<Vec<tag_free_expansion::Printed>>>,
     expansion: Option<Vec<tag_free_expansion::Printed>>,
+    /// See tag_free_bodies: what rustc decided about the crate without the tags (None if that has errors).
+    reference_analysis: Option<Option<tag_free_bodies::Analysed>>,
 }
 
 impl rustc_driver::Callbacks for CompilerCalls {
@@ -278,6 +284,8 @@ impl rustc_driver::Callbacks for CompilerCalls {
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
         compiler.sess.psess.dcx().abort_if_errors();
+        // See tag_free_bodies. This reads the MIR bodies, so it comes before they are taken below.
+        let analysis = self.reference_analysis.as_ref().map(|_| tag_free_bodies::print_analysed_crate(tcx, true));
         /*** Collecting Annotations */
         // TODO: Get comments from preprocessor
 
@@ -348,6 +356,11 @@ impl rustc_driver::Callbacks for CompilerCalls {
         }
         ghost_tags::check_ghost_tags(tcx, &ghost_ranges);
         tcx.dcx().abort_if_errors();
+        // The tags change nothing that rustc decides after expansion either (see tag_free_bodies).
+        if let (Some(reference), Some(analysis)) = (&self.reference_analysis, &analysis) {
+            tag_free_bodies::check(tcx, analysis, reference);
+            tcx.dcx().abort_if_errors();
+        }
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {
