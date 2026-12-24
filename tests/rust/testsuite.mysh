@@ -5,6 +5,8 @@ verifast -skip_specless_fns const_generic_param.rs
 verifast -allow_dead_code -allow_should_fail struct_layout.rs
 verifast ghost_cmd_inj.rs
 verifast parser_test.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code lemma_dead_lifetime.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code -allow_assume fn_ptr_dead_lifetime.rs
 verifast ghost_while.rs
 verifast -allow_should_fail type_pred_defs_for_imported_structs.rs
 verifast -allow_should_fail duplicate_type_pred_defs.rs

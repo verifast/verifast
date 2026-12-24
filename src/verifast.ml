@@ -3369,7 +3369,9 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 assume (mk_app lifetime_inclusion_func_symb [func_lft; lft_term]) @@ fun () ->
                 iter tparam_typeid_env cont
             in
-            iter tparam_typeid_env @@ fun () ->
+            (* A lemma can be called after one of its lifetimes has ended, through a lemma pointer chunk that was produced while it was alive.
+               So only a non-ghost function may assume that its lifetimes outlive it. A lemma that needs this must require a lifetime token. *)
+            iter (if is_lemma k then [] else tparam_typeid_env) @@ fun () ->
             let lifetime_token_pred_symb = get_pred_symb "lifetime_token" in
             let h =
               Chunk ((lifetime_token_pred_symb, true), [], real_unit, [func_lft], None) :: h
