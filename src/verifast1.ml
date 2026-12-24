@@ -225,6 +225,40 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
   (** The terms that represent coefficients of leakable chunks. These come from [_] patterns in the source code. *)
   let dummy_frac_terms = ref []
 
+  (** The terms that stand for the value of a local variable that a loop may assign but that had no value when the loop
+      was entered (see the loop rules in verifast.ml). Such a variable is bound to one of these terms, a fresh symbol, in
+      the loop body and after the loop, so that no assertion can bind it to some other value; but reading it is refused,
+      as for a variable that has no value, until it is assigned. An assignment binds the variable to another term, so
+      nothing needs to be removed from this list when a variable is assigned. *)
+  let unassigned_value_terms: termnode list ref = ref []
+
+  let is_unassigned_value_term t =
+    match !unassigned_value_terms with
+      [] -> false
+    | ts -> List.memq t ts
+
+  (** Calls body with ts added to unassigned_value_terms; restores the list when body returns. *)
+  let with_unassigned_value_terms ts body =
+    match ts with
+      [] -> body ()
+    | _ ->
+      let value = !unassigned_value_terms in
+      unassigned_value_terms := ts @ value;
+      do_finally body (fun () -> unassigned_value_terms := value)
+
+  (** The message for an assertion that would bind or compare such a variable. Only the clarity of the message depends
+      on this check: without it, the assertion would compare the fresh symbol, about which nothing is known, with the
+      value it matches, and fail. *)
+  let unassigned_loop_variable_msg x =
+    Printf.sprintf "Cannot bind or compare variable '%s' here: it had no value when the loop was entered, but the loop may have assigned it." x
+
+  (** Whether local variable x has a value in env, that is, whether it is bound to a term that does not stand for the
+      value of a variable that has not been assigned. *)
+  let local_has_value env x =
+    match try_assoc x env with
+      None -> false
+    | Some t -> not (is_unassigned_value_term t)
+
   (** The terms that represent predicate constructor applications. *)
   let pred_ctor_applications : (termnode * (symbol * termnode * type_ list * (termnode list) * int option)) list ref = ref []
 
@@ -6715,6 +6749,14 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
   
   let get_unique_var_symbs_ xts ghost = List.map (fun (x, t) -> (x, get_unique_var_symb_ x t ghost)) xts
   let get_unique_var_symbs_non_ghost xts = List.map (fun (x, t) -> (x, get_unique_var_symb_non_ghost x t)) xts
+
+  (** Havocs the local variables xs, which a loop may assign, at the start of a pass of the loop. Returns a fresh value
+      for each of them, and the list of those values that stand for the value of a variable that had no value in env, the
+      environment at the loop's entry (see unassigned_value_terms). *)
+  let havoc_loop_variables tenv ghostenv env xs =
+    let bs = List.map (fun x -> (x, get_unique_var_symb_ x (List.assoc x tenv) (List.mem x ghostenv))) xs in
+    let unassigned = flatmap (fun (x, t) -> if local_has_value env x then [] else [t]) bs in
+    (bs, unassigned)
   
   let array_element_symb = lazy_predfamsymb "java.lang.array_element"
   let array_slice_symb = lazy_predfamsymb "java.lang.array_slice"
@@ -8481,7 +8523,11 @@ let check_if_list_is_defined () =
       cont state
       begin
         match scope with
-          LocalVar -> (try List.assoc x env with Not_found -> assert_false [] env l (Printf.sprintf "Unbound variable '%s'" x) None)
+          LocalVar ->
+          begin match try_assoc x env with
+            Some t when not (is_unassigned_value_term t) -> t
+          | _ -> assert_false [] env l (Printf.sprintf "Unbound variable '%s'" x) None
+          end
         | FuncName -> List.assoc x all_funcnameterms
         | PredFamName -> let Some (_, _, _, _, symb, _, _) = try_assoc x predfammap in symb
         | EnumElemName n -> ctxt#mk_intlit_of_string (string_of_big_int n)

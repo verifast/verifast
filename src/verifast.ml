@@ -2008,8 +2008,11 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           lblenv
       in
       let return_cont h'' tenv env retval = return_cont (h'' @ h) tenv env retval in
-      let bs = List.map (fun x -> (x, get_unique_var_symb_ x (List.assoc x tenv) (List.mem x ghostenv))) (List.filter (fun x -> List.mem_assoc x env) xs) in
+      (* A variable that had no value at the loop's entry is bound too, to a term that stands for an unassigned value, so
+         that no assertion in the body or after the loop can bind it; reading it stays refused until it is assigned. *)
+      let (bs, unassigned) = havoc_loop_variables tenv ghostenv env xs in
       let env = bs @ env in
+      with_unassigned_value_terms unassigned $. fun () ->
       produce_asn env [] [] ghostenv env p real_unit None None $. fun h' ghostenv' env' ->
       begin fun cont ->
         match dec with
@@ -2083,10 +2086,13 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let dec = match dec with None -> None | Some e -> Some (check_expr_t_pure tenv' e intt) in
       let ghostenv' = ghostenv in
       let env' = env in
+      let entry_env = env in
       consume_asn rules [] h env ghostenv env pre true real_unit $. fun _ h ghostenv env _ ->
-      let bs = List.map (fun x -> (x, get_unique_var_symb_ x (List.assoc x tenv) (List.mem x ghostenv))) (List.filter (fun x -> List.mem_assoc x env') xs) in
-      let old_xs_env = List.map (fun (x, t) -> ("old_" ^ x, t)) bs in
+      (* See the WhileStmt case above for the variables that had no value at the loop's entry. *)
+      let (bs, unassigned) = havoc_loop_variables tenv ghostenv env' xs in
+      let old_xs_env = flatmap (fun (x, t) -> if local_has_value env' x then [("old_" ^ x, t)] else []) bs in
       let env' = bs @ env' in
+      with_unassigned_value_terms unassigned $. fun () ->
       produce_asn env [] [] ghostenv' env' pre real_unit None None $. fun h' ghostenv' env' ->
       begin fun cont ->
         match dec with
@@ -2115,10 +2121,18 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let xs_ss_after = block_assigned_variables ss_after in
       let exit_loop h' env' cont =
         execute_branch (fun () -> check_post h' env');
+        (* A variable that had no value at the loop's entry is bound after the loop to a fresh term that stands for an
+           unassigned value (see unassigned_value_terms), as in the body. *)
+        let (unassigned_bs, unassigned) =
+          havoc_loop_variables tenv ghostenv entry_env
+            (List.filter (fun x -> not (local_has_value entry_env x)) (List.sort_uniq compare xs))
+        in
         let env =
           flatmap
             begin fun (x, t) ->
-              if List.mem x xs then
+              if List.mem_assoc x unassigned_bs then
+                if is_unassigned_value_term t then [] else [("old_" ^ x, t)]
+              else if List.mem x xs then
                 if List.mem x xs_ss_after then
                   [(x, get_unique_var_symb_ x (List.assoc x tenv) true); ("old_" ^ x, t)]
                 else
@@ -2127,8 +2141,10 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
                 [(x, t)]
             end
             env
+          @ unassigned_bs
         in
         let ghostenv = List.map (fun (x, _) -> x) old_xs_tenv @ ghostenv in
+        with_unassigned_value_terms unassigned $. fun () ->
         produce_asn env [] h ghostenv env post real_unit None None $. fun h ghostenv env ->
         cont tenv''' ghostenv h env
       in
@@ -2175,7 +2191,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let env'' =
         (flatmap
           begin fun (x, t) ->
-            if List.mem x xs then
+            if List.mem x xs && not (is_unassigned_value_term t) then
                 [("old_" ^ x, t)]
             else
                 []
@@ -2920,19 +2936,38 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
             None -> ()
           | Some (l, inv, tenv) ->
             execute_branch begin fun () ->
-            let env =
+            (* As for a while loop, a variable that the block may assign and that has no value here is bound to a term that
+               stands for an unassigned value (see unassigned_value_terms). *)
+            let unassigned = ref [] in
+            let havoc x t =
+              let v = get_unique_var_symb_ x t (List.mem x ghostenv) in
+              if not (local_has_value env x) then unassigned := v::!unassigned;
+              v
+            in
+            let env' =
               flatmap
                 begin fun (x, v) ->
                   match try_assoc x tenv with
                     None -> []
                   | Some t ->
                     if List.mem x assigned_vars then
-                      [(x, get_unique_var_symb_ x t (List.mem x ghostenv))]
+                      [(x, havoc x t)]
                     else
                       [(x, v)]
                 end
                 env
+              @
+              flatmap
+                begin fun x ->
+                  if List.mem_assoc x env then [] else
+                  match try_assoc x tenv with
+                    None | Some (RefType _) -> []
+                  | Some t -> [(x, havoc x t)]
+                end
+                (List.sort_uniq compare assigned_vars)
             in
+            let env = env' in
+            with_unassigned_value_terms !unassigned $. fun () ->
             produce_asn env [] [] ghostenv env inv real_unit None None (fun h ghostenv env ->
               let blocks_done = block::blocks_done in
               verify_miniblock (pn,ilist) blocks_done lblenv tparams boxes pure leminfo funcmap predinstmap sizemap tenv ghostenv h env ss (cont blocks_done) return_cont econt
