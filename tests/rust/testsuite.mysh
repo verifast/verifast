@@ -6,6 +6,7 @@ verifast -allow_dead_code -allow_should_fail struct_layout.rs
 verifast ghost_cmd_inj.rs
 verifast parser_test.rs
 verifast ghost_while.rs
+verifast -skip_specless_fns -allow_dead_code -allow_should_fail -allow_assume loop_spec_old_exits.rs
 verifast -allow_should_fail type_pred_defs_for_imported_structs.rs
 verifast -allow_should_fail duplicate_type_pred_defs.rs
 verifast -allow_should_fail -allow_assume preprocessor_test.rs
@@ -16,6 +17,7 @@ verifast -allow_should_fail -allow_dead_code lemma_without_body.rs
 verifast -allow_should_fail -allow_dead_code assume_stmt.rs
 verifast hidden_locals.rs
 verifast -allow_should_fail -allow_dead_code this_pred.rs
+verifast -allow_dead_code -allow_should_fail loop_spec_old_shadow.rs
 verifast use_decls_in_modules.rs
 begin_sequential
 cd unverified
