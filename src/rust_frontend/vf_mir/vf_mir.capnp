@@ -872,6 +872,7 @@ struct Body {
     isTraitFn @12: Bool;
     isDropFn @13: Bool; # Implements std::ops::Drop::drop
     visibility @22: Visibility;
+    localDefIndex @26: UInt32; # Identifies the body within the crate; see TraitImplItem.localDefIndex
 }
 
 struct Trait {
@@ -900,6 +901,7 @@ struct TyAlias {
 struct TraitImplItem {
     name @0: Text;
     defId @1: Text;
+    localDefIndex @2: UInt32; # The local def index of the impl item; equal to Body.localDefIndex of the impl fn's body
 }
 
 struct TraitImpl {

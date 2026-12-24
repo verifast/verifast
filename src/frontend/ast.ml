@@ -686,6 +686,7 @@ and
   | MatchAsn of loc * expr * pat
   | WMatchAsn of loc * expr * pat * type_
   | LetTypeAsn of loc * string * type_ * asn (* `let_type U = T in A` means A with type T substituted for type parameter U *)
+  | LetTypeExprAsn of loc * string * type_expr * asn (* Like LetTypeAsn, but with a type expression that is resolved, in the scope of the enclosing type parameters, when the assertion is type-checked; type-checking turns it into a LetTypeAsn *)
   | TypePredExpr of loc * type_expr * string
   | WTypePredExpr of loc * type_ * string
 and
@@ -1244,6 +1245,7 @@ let rec expr_loc e =
   | MatchAsn (l, e, pat) -> l
   | WMatchAsn (l, e, pat, tp) -> l
   | LetTypeAsn (l, x, t, p) -> l
+  | LetTypeExprAsn (l, x, te, p) -> l
   | TypePredExpr (l, t, x) -> l
   | WTypePredExpr (l, t, x) -> l
   | Sep (l, p1, p2) -> l
@@ -1495,6 +1497,7 @@ let expr_fold_open iter state e =
   | MatchAsn (l, e, pat) -> iterpat (iter state e) pat
   | WMatchAsn (l, e, pat, tp) -> iterpat (iter state e) pat
   | LetTypeAsn (l, x, t, p) -> state
+  | LetTypeExprAsn (l, x, te, p) -> iter state p
   | TypePredExpr (l, t, x) -> state
   | WTypePredExpr (l, t, x) -> state
   | Sep (l, p1, p2) -> iter (iter state p1) p2

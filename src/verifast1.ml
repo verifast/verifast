@@ -7103,6 +7103,9 @@ module VerifyProgram1(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         let tpenv = (x, t)::List.map (fun x -> (x, GhostTypeParam x)) tparams in
         let tenv = List.map (fun (x, t) -> (x, instantiate_type tpenv t)) tenv in
         (LetTypeAsn (l, x, t, p), tenv, infTps)
+      | LetTypeExprAsn (l, x, te, p) ->
+        let t = check_pure_type (pn,ilist) tparams Ghost te in
+        check_asn_core (pn,ilist) tparams tenv (LetTypeAsn (l, x, t, p))
       | Sep (l, p1, p2) ->
         let (p1, tenv, infTps1) = check_asn tenv p1 in
         let (p2, tenv, infTps2) = check_asn tenv p2 in

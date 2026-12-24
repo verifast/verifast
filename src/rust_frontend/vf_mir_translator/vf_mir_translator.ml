@@ -7715,6 +7715,253 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                   in
                   (canonicalize_item_name trait_fn_name, specializer)))
 
+  let trait_impl_is_exempt_from_prototypes of_trait =
+    List.mem of_trait
+      [ "std::ops::Drop"; "std::ops::Deref"; "std::ops::DerefMut"; "std::clone::Clone" ]
+
+  let find_trait_fn_decl traits_and_body_decls trait_fn_name =
+    traits_and_body_decls
+    |> Util.head_flatmap_option (function
+         | Ast.Func
+             ( lf,
+               Regular,
+               ("Self", _) :: tparams,
+               rt,
+               name,
+               ps,
+               false,
+               (None, None),
+               Some (pre, (result_var, post)),
+               terminates,
+               body,
+               false,
+               [] )
+           when name = trait_fn_name ->
+             Some (lf, tparams, ps, pre, result_var, post, terminates)
+         | _ -> None)
+
+  (* For each fn of a trait impl that implements a trait fn with a spec, and
+     whose body is being verified, returns a prototype that carries the trait
+     fn's spec, instantiated for the impl, under the impl fn's own name and
+     next to the impl fn's body, so that VeriFast checks that the impl fn's
+     spec implies the trait fn's spec. This works for every self type: the
+     self type and the trait fn's lifetime parameters are bound with
+     LetTypeExprAsn, in the scope of the impl fn's own type parameters.
+     Also returns the trait impls, restricted to the items whose bodies are
+     not being verified (under -skip_specless_fns), for
+     compute_trait_impl_prototypes.
+     An impl fn is paired with its body by the local def index that the MIR
+     exporter records for both, not by name: the printed name of an impl fn
+     depends on where the impl is written (for example, an impl in a module
+     that holds neither its self type nor its trait is printed as
+     c::<impl Tr for E>::m), and a name mismatch would leave the impl
+     unchecked. body_keys maps the local def index of each body in the crate
+     (including bodies that are not being verified) to the key of its
+     declaration and whether it is being verified. An impl fn that implements
+     a trait fn with a spec and whose body is not found is rejected. *)
+  let compute_trait_impl_fn_prototypes traits_and_body_decls body_sigs
+      body_decls body_keys trait_impls =
+    let find_body_decl limpl item_def_id local_def_index =
+      match List.assoc_opt local_def_index body_keys with
+      | None ->
+          Ast.static_error limpl
+            (Printf.sprintf
+               "Cannot check the spec of trait impl function '%s': its body \
+                was not found"
+               item_def_id)
+            None
+      | Some (_, false) -> None
+      | Some (key, true) -> (
+          match List.assoc_opt key body_decls with
+          | Some (Ast.Func _ as d) -> Some (key, d)
+          | _ ->
+              Ast.static_error limpl
+                (Printf.sprintf
+                   "Cannot check the spec of trait impl function '%s': its \
+                    body was not found"
+                   item_def_id)
+                None)
+    in
+    let has_body_sig key =
+      List.exists (fun (key', _) -> key' = key) body_sigs
+    in
+    let results =
+      trait_impls
+      |> List.map
+           (fun
+             ({ loc = limpl; of_trait; gen_args; generics; items } as
+              trait_impl)
+           ->
+             if trait_impl_is_exempt_from_prototypes of_trait then
+               (trait_impl, [])
+             else
+               let impl_generic_names =
+                 List.map
+                   (fun ({ name } : Vf_mir_decoder.generic_param_def) -> name)
+                   generics
+               in
+               let items_without_body, prototypes =
+                 items
+                 |> List.partition_map
+                      (fun
+                        ({
+                           name = item;
+                           def_id = item_def_id;
+                           local_def_index;
+                         } as impl_item :
+                          D.trait_impl_item)
+                      ->
+                        let trait_fn_name =
+                          Printf.sprintf "%s::%s" of_trait item
+                        in
+                        match
+                          find_trait_fn_decl traits_and_body_decls
+                            trait_fn_name
+                        with
+                        | None -> Right []
+                        | Some
+                            ( lf,
+                              trait_tparams,
+                              trait_ps,
+                              pre,
+                              result_var,
+                              post,
+                              terminates ) -> (
+                            match
+                              find_body_decl limpl item_def_id
+                                (Stdint.Uint32.to_int local_def_index)
+                            with
+                            | None -> Left impl_item
+                            | Some (key, _) when has_body_sig key ->
+                                (* The impl fn is safe and has an explicit spec; it
+                                   is already checked against the contract
+                                   generated from its signature. *)
+                                Right []
+                            | Some
+                                ( key,
+                                  Ast.Func
+                                    ( _,
+                                      _,
+                                      impl_tparams,
+                                      impl_rt,
+                                      impl_fn_name,
+                                      impl_ps,
+                                      _,
+                                      _,
+                                      _,
+                                      _,
+                                      _,
+                                      _,
+                                      _ ) ) ->
+                                let cannot_check msg =
+                                  Ast.static_error limpl
+                                    (Printf.sprintf
+                                       "Cannot check the spec of '%s' against \
+                                        the spec of trait function '%s': %s"
+                                       item_def_id trait_fn_name msg)
+                                    None
+                                in
+                                let self_ty =
+                                  match gen_args with
+                                  | ({ kind = Type _ } as self_arg) :: _ -> (
+                                      match
+                                        translate_generic_arg self_arg limpl
+                                      with
+                                      | Ok (Mir.GenArgType self_ty) ->
+                                          self_ty.vf_ty
+                                      | _ ->
+                                          cannot_check
+                                            "the self type is not supported")
+                                  | _ ->
+                                      cannot_check "the self type is missing"
+                                in
+                                let impl_fn_lft_params =
+                                  impl_tparams
+                                  |> List.map fst
+                                  |> List.filter (fun x ->
+                                         not (List.mem x impl_generic_names))
+                                in
+                                let trait_fn_lft_params =
+                                  List.map fst trait_tparams
+                                in
+                                let lft_bindings =
+                                  match
+                                    Util.zip trait_fn_lft_params
+                                      impl_fn_lft_params
+                                  with
+                                  | None ->
+                                      cannot_check
+                                        "the numbers of generic parameters \
+                                         differ"
+                                  | Some bindings ->
+                                      List.filter (fun (x, y) -> x <> y)
+                                        bindings
+                                in
+                                let ps =
+                                  match Util.zip impl_ps trait_ps with
+                                  | None ->
+                                      cannot_check
+                                        "the numbers of parameters differ"
+                                  | Some ps ->
+                                      List.map
+                                        (fun ((impl_te, _), (_, trait_x)) ->
+                                          (impl_te, trait_x))
+                                        ps
+                                in
+                                let self_ty_typeid =
+                                  Ast.Typeid (lf, Ast.TypeExpr self_ty)
+                                in
+                                let pre =
+                                  Ast.LetTypeExprAsn
+                                    ( lf,
+                                      "Self",
+                                      self_ty,
+                                      Ast.Sep
+                                        ( lf,
+                                          MatchAsn
+                                            ( lf,
+                                              self_ty_typeid,
+                                              VarPat (lf, "Self_typeid") ),
+                                          Ast.Sep
+                                            ( lf,
+                                              pre,
+                                              Ast.EnsuresAsn
+                                                (lf, result_var, post) ) ) )
+                                in
+                                let pre =
+                                  List.fold_right
+                                    (fun (x, y) pre ->
+                                      Ast.LetTypeExprAsn
+                                        ( lf,
+                                          x,
+                                          Ast.IdentTypeExpr (lf, None, y),
+                                          pre ))
+                                    lft_bindings pre
+                                in
+                                let prototype =
+                                  Ast.Func
+                                    ( lf,
+                                      Regular,
+                                      impl_tparams,
+                                      impl_rt,
+                                      impl_fn_name,
+                                      ps,
+                                      false,
+                                      (None, None),
+                                      Some (pre, ("result", Ast.EmpAsn lf)),
+                                      terminates,
+                                      None,
+                                      false,
+                                      [] )
+                                in
+                                Right [ (key, prototype) ]))
+               in
+               ( { trait_impl with items = items_without_body },
+                 List.flatten prototypes ))
+    in
+    let impls_without_bodies, prototypes = List.split results in
+    (impls_without_bodies, List.flatten prototypes)
+
   let compute_trait_impl_prototypes (adt_defs : Mir.adt_def_tr list)
       traits_and_body_decls trait_impls =
     trait_impls
@@ -8101,6 +8348,21 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
                <> BodyRd.DefKind.Closure)
       in
       (* It's okay to ignore closure bodies so long as we crash when we encounter closure types as function call generic arguments. *)
+      let body_is_verified body_cpn =
+        (not Args.skip_specless_fns)
+        || not
+             (Capnp.Array.is_empty
+                (ContractRd.annotations_get (BodyRd.contract_get body_cpn)))
+      in
+      let body_keys =
+        bodies_cpn
+        |> List.map (fun body_cpn ->
+               ( Stdint.Uint32.to_int (BodyRd.local_def_index_get body_cpn),
+                 ( TrName.split_def_path
+                     (BodyRd.module_def_path_get body_cpn)
+                     (TrName.translate_def_path (BodyRd.def_path_get body_cpn)),
+                   body_is_verified body_cpn ) ))
+      in
       let bodies_cpn =
         if Args.skip_specless_fns then
           List.filter
@@ -8133,11 +8395,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
       let body_decls = AstAux.sort_decls_lexically body_decls in
       let traits_and_body_decls = traits_decls @ List.map snd body_decls in
       let debug_infos = VF0.DbgInfoRustFe debug_infos in
+      let trait_impls_without_bodies, trait_impl_fn_prototypes =
+        compute_trait_impl_fn_prototypes traits_and_body_decls body_sigs
+          body_decls body_keys trait_impls
+      in
       let trait_impl_prototypes =
         compute_trait_impl_prototypes adt_defs traits_and_body_decls
           (List.filter
              (fun { self_ty_is_struct_path } -> self_ty_is_struct_path)
-             trait_impls)
+             trait_impls_without_bodies)
       in
       (* Hack: for structs, functions, and other item-likes inside modules we
          currently generate toplevel VF declarations with paths as names. However, to properly resolve names inside those declarations,
@@ -8151,7 +8417,7 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
         @ ghost_decls
         @ List.map
             (modularize_fn_decl module_imports_map)
-            (body_sigs @ body_decls)
+            (trait_impl_fn_prototypes @ body_sigs @ body_decls)
       in
       Ok
         ( headers,

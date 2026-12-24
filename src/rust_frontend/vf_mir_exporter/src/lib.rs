@@ -334,6 +334,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
 struct TraitImplItemInfo {
     name: String,
     def_id: String,
+    local_def_index: u32,
 }
 
 struct TraitImplInfo {
@@ -378,9 +379,13 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
             // We cannot send DefId of a struct to optimize_mir query
             rustc_hir::ItemKind::Struct(..) => self.structs.push(item.owner_id.def_id),
             rustc_hir::ItemKind::Impl(impl_) => {
-                if let Some(trait_impl_header) = &impl_.of_trait {
+                // Items nested inside modules are visited more than once
+                // (once by hir_visit_all_item_likes_in_crate and once more by walk_item), so record each trait impl only once.
+                let already_recorded = self.trait_impls.iter().any(|trait_impl| trait_impl.def_id == item.owner_id.def_id);
+                if let (false, Some(trait_impl_header)) = (already_recorded, &impl_.of_trait) {
                     if let Some(of_trait) = trait_impl_header.trait_ref.trait_def_id() {
-                        // Record every trait impl, whatever its self type.
+                        // Record every trait impl, whatever its self type, so that the translator can check
+                        // each impl fn's spec against the spec of the trait fn it implements.
                         let self_ty_adt = match impl_.self_ty.kind {
                             rustc_hir::TyKind::Path(rustc_hir::QPath::Resolved(None, self_ty_path)) => {
                                 match self_ty_path.res {
@@ -417,7 +422,8 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
                             items.push(
                                 TraitImplItemInfo {
                                     name: item.ident.to_string(),
-                                    def_id: self.tcx.def_path_str(item_id.owner_id.to_def_id())
+                                    def_id: self.tcx.def_path_str(item_id.owner_id.to_def_id()),
+                                    local_def_index: item_id.owner_id.def_id.local_def_index.as_u32(),
                                 }
                             );
                         }
@@ -791,6 +797,7 @@ use rustc_span::RemapPathScopeComponents;
                 trait_impl_cpn.fill_items(&trait_impl.items, |mut item_cpn, item| {
                     item_cpn.set_name(&item.name); 
                     item_cpn.set_def_id(&item.def_id);
+                    item_cpn.set_local_def_index(item.local_def_index);
                 });
             });
         }
@@ -1323,6 +1330,7 @@ use rustc_span::RemapPathScopeComponents;
 
             let def_path = tcx.def_path_str(def_id);
             body_cpn.set_def_path(&def_path);
+            body_cpn.set_local_def_index(def_id.expect_local().local_def_index.as_u32());
 
             let parent_module = tcx.parent_module_from_def_id(def_id.expect_local());
             if parent_module != rustc_span::def_id::CRATE_MOD_ID {
