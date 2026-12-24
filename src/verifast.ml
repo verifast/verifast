@@ -2074,20 +2074,94 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
         | _ -> (ss, ref [])
       in
       let xs = (expr_assigned_variables e) @ (block_assigned_variables ss)  @ block_assigned_variables final_ss in
+      let assigned_in_loop = xs in
       let e = check_condition (pn,ilist) tparams tenv e in
       let xs = List.filter (fun x -> match try_assoc x tenv with None -> false | Some (RefType _) -> false | _ -> true) xs in
+      (* Inside the body, the loop's own `old_x` is a ghost name (in ghostenv), and ghost code may assign a variable whose
+         name is in ghostenv. If a non-ghost variable named old_x is in scope, ghost code in the body could then assign that
+         real variable, and on the way out of the loop it would keep the ghost value, while at run time it is unchanged.
+         Such a loop is refused. The test is on `env`, not `tenv`: only a variable bound at the loop's entry is carried out
+         of the loop by exit_loop, and an enclosing loop's own `old_y` is in `tenv` but, when y was not yet bound at that
+         loop's entry (a Rust MIR temporary), in neither `env` nor `ghostenv`. *)
+      List.iter
+        begin fun x ->
+          let old_name = "old_" ^ x in
+          if List.mem_assoc old_name env && not (List.mem old_name ghostenv) then
+            static_error l (Printf.sprintf "A requires/ensures loop that assigns %s cannot be used where a non-ghost variable %s is in scope." x old_name) None
+        end
+        xs;
       let (pre, tenv') = check_asn (pn,ilist) tparams tenv pre in
       let old_xs_tenv = List.map (fun x -> ("old_" ^ x, List.assoc x tenv)) xs in
+      (* Inside the loop, `old_x` names the loop's own binding (x at the start of the pass), and the pattern variables of
+         `requires` name their values at the start of the pass. The body may not assign them: an assignment adds a binding in
+         front of the loop's own one, so removing the loop's bindings by name at the back edge (and choosing the bindings on
+         the exits) would then pick the wrong one. This also applies when an enclosing ghost local has the same name: inside
+         the loop, the name is the loop's. *)
+      begin
+        let pre_pattern_vars = List.filter (fun (x, _) -> not (List.mem_assoc x tenv)) tenv' in
+        List.iter
+          begin fun y ->
+            if List.mem_assoc y old_xs_tenv then
+              static_error l (Printf.sprintf "The body of a requires/ensures loop cannot assign '%s': inside the loop it names the value of '%s' at the start of the pass." y (String.sub y 4 (String.length y - 4))) None;
+            if List.mem_assoc y pre_pattern_vars then
+              static_error l (Printf.sprintf "The body of a requires/ensures loop cannot assign '%s': it is a pattern variable of the loop's requires clause." y) None
+          end
+          assigned_in_loop
+      end;
       let tenv'' = old_xs_tenv @ tenv' in
       let (post, tenv''') = check_asn (pn,ilist) tparams tenv'' post in
       let dec = match dec with None -> None | Some e -> Some (check_expr_t_pure tenv' e intt) in
       let ghostenv' = ghostenv in
       let env' = env in
+      (* The loop's `old_x` bindings are visible to its `ensures` only. They must not outlive the loop: on every way out of
+         it (normal exit, an exception, the back edge where the next pass's `requires` and `decreases` are checked) they
+         are removed again, so that an enclosing binding of the same name (the `old_x` of an enclosing
+         requires/ensures loop, or a ghost local named `old_x`) is the one seen there.
+         They are removed BY POSITION, not by name: `xs` is `front @ own @ rest`, where `own` was put in front of `rest`
+         and `front` is what was put in front since (an assignment adds a binding in front). Removing the first binding
+         of a name instead goes wrong when the body assigns a ghost local of the same name: the assignment's binding is
+         then the first one, and the loop's own binding stays. The bindings found at that place must be the very ones put
+         there (physical equality); if they are not, the loop is refused rather than guessed at. *)
+      let remove_own_bindings ~own ~rest xs =
+        let n_own = List.length own in
+        let n_front = List.length xs - List.length rest - n_own in
+        let refuse () =
+          static_error l "VeriFast does not support this requires/ensures loop: it cannot find the loop's own old_x bindings where it put them." None
+        in
+        if n_front < 0 then refuse ();
+        let (front, tail) = take_drop n_front xs in
+        let (own', rest') = take_drop n_own tail in
+        if not (List.length own' = n_own && List.for_all2 (==) own' own) then refuse ();
+        front @ rest'
+      in
+      (* The bindings that were added in front of `base` to give `extended`. *)
+      let added_in_front base extended =
+        let rec drop n xs = if n <= 0 then xs else match xs with [] -> [] | _::xs -> drop (n - 1) xs in
+        List.rev (drop (List.length base) (List.rev extended))
+      in
       consume_asn rules [] h env ghostenv env pre true real_unit $. fun _ h ghostenv env _ ->
       let bs = List.map (fun x -> (x, get_unique_var_symb_ x (List.assoc x tenv) (List.mem x ghostenv))) (List.filter (fun x -> List.mem_assoc x env') xs) in
-      let old_xs_env = List.map (fun (x, t) -> ("old_" ^ x, t)) bs in
+      (* EVERY variable x the loop assigns gets its own old_x, in the same set of names as old_xs_tenv: at the start of the
+         pass (here), at the back edge, and on the exit. Its value is x's value there; if x has no value there (declared,
+         not yet assigned), a fresh symbol. Otherwise a variable with no value at the loop's entry would get no own old_x,
+         though old_x is in the loop's tenv: `ensures` would then read an enclosing binding named old_x (a ghost local) at
+         the end of the pass and on the exit, but x's value in the hypothesis made at the back edge. *)
+      let old_xs_names = list_remove_dups xs in
+      let old_bindings_from env =
+        List.map
+          begin fun x ->
+            match try_assoc x env with
+              Some t -> ("old_" ^ x, t)
+            | None -> ("old_" ^ x, get_unique_var_symb_ ("old_" ^ x) (List.assoc x tenv) true)
+          end
+          old_xs_names
+      in
+      let old_xs_env = old_bindings_from bs in
       let env' = bs @ env' in
+      let env_before_pre = env' in
       produce_asn env [] [] ghostenv' env' pre real_unit None None $. fun h' ghostenv' env' ->
+      (* The names this pass's `requires` binds (its pattern variables), with their values at the start of the pass. *)
+      let pre_bound = List.filter (fun (x, _) -> not (List.mem_assoc x env_before_pre)) env' in
       begin fun cont ->
         match dec with
           None -> cont None
@@ -2095,9 +2169,19 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           eval_h_pure h' env' dec $. fun _ _ t_dec ->
           cont (Some t_dec)
       end $. fun t_dec ->
+      (* The environment of the pass without this loop's own `old_x` (see remove_own_bindings). *)
+      let env_pass = env' in
+      let strip_own_old env = remove_own_bindings ~own:old_xs_env ~rest:env_pass env in
       let env' = old_xs_env @ env' in
       let ghostenv' = List.map (fun (x, _) -> x) old_xs_env @ ghostenv' in
+      (* `ensures` is about this pass: its `old_x` and the pattern variables of `requires` mean their values at the start
+         of the pass. Ghost code in the body can assign those names, so they are taken from `pass_start`, put in front
+         of the environment when `ensures` is checked, not from what the body left. *)
+      let pass_start = old_xs_env @ pre_bound in
+      (* An exception out of the body leaves the loop: this loop's `old_x` must not reach the handler. *)
+      let econt throwl h env texcep excep = econt throwl h (strip_own_old env) texcep excep in
       let check_post h' env' =
+        let env' = pass_start @ env' in
         consume_asn rules [] h' env ghostenv' env' post true real_unit $. fun _ h' _ _ _ ->
         check_leaks h' env' endBodyLoc "Loop leaks heap chunks"
       in
@@ -2115,33 +2199,39 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       let xs_ss_after = block_assigned_variables ss_after in
       let exit_loop h' env' cont =
         execute_branch (fun () -> check_post h' env');
-        (* The old_x bindings go at the front of the environment, as for the body check above:
-           lookup takes the first match, so an earlier binding named old_x (a ghost local named old_x,
-           or the old_x of an enclosing requires/ensures loop) must not hide them. *)
-        let old_xs_env =
-          flatmap
-            begin fun (x, t) ->
-              if List.mem x xs then [("old_" ^ x, t)] else []
-            end
-            env
-        in
-        let env =
-          old_xs_env @
+        (* The values the loop's variables have on the way out are read from the environment of the pass WITHOUT this
+           loop's own `old_x`: a ghost local named old_x that the loop assigns then has its own value, not the loop's
+           old_x (x at the start of the pass). *)
+        let env_out = strip_own_old env' in
+        (* The environment after the loop: the loop's variables have their new values, and there is no `old_x`.
+           Bindings that do not change keep their identity (`b`), so that an enclosing loop finds its own old_x bindings
+           again (remove_own_bindings). *)
+        let env_after =
           List.map
-            begin fun (x, t) ->
+            begin fun ((x, t) as b) ->
               if List.mem x xs then
                 if List.mem x xs_ss_after then
                   (x, get_unique_var_symb_ x (List.assoc x tenv) true)
                 else
-                  (x, List.assoc x env')
+                  (x, List.assoc x env_out)
               else
-                (x, t)
+                b
             end
             env
         in
-        let ghostenv = List.map (fun (x, _) -> x) old_xs_tenv @ ghostenv in
-        produce_asn env [] h ghostenv env post real_unit None None $. fun h ghostenv env ->
-        cont tenv''' ghostenv h env
+        (* The environment in which the loop's `ensures` is assumed: `env_after` with the old_x bindings at the front, as
+           for the body check above: lookup takes the first match, so an earlier binding named old_x (a ghost local named
+           old_x, or the old_x of an enclosing requires/ensures loop) must not hide them. *)
+        let env_post = old_bindings_from env @ env_after in
+        let ghostenv_post = List.map (fun (x, _) -> x) old_xs_tenv @ ghostenv in
+        produce_asn env_post [] h ghostenv_post env_post post real_unit None None $. fun h ghostenv' env' ->
+        (* Only what `ensures` binds (its pattern variables) is kept after the loop, not the loop's `old_x`. Before, they
+           stayed: with nested loops that both assign `x`, the inner loop's `old_x` was then the one the outer loop's
+           `ensures` saw, and a false `ensures` could be proved. *)
+        let env = added_in_front env_post env' @ env_after in
+        let ghostenv = added_in_front ghostenv_post ghostenv' @ ghostenv in
+        let tenv_after = added_in_front tenv'' tenv''' @ tenv' in
+        cont tenv_after ghostenv h env
       in
       let lblenv = List.map (fun (lbl, cont) -> (lbl, fun blocks_done sizemap ttenv _ h' env' -> free_locals endBodyLoc h' ttenv env' !locals_to_free (fun h' _ -> exit_loop h' env' (cont blocks_done sizemap)))) lblenv in
       let return_cont h' tenv env retval = assert_false h' [] l "Returning out of a requires-ensures loop is not yet supported." None in
@@ -2170,7 +2260,8 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
           econt
       end $. fun h' tenv''' env' ->
       begin match recursiveCallLoc with Some l -> reportStmtExec l | None -> () end;
-      let env'' = List.filter (fun (x, _) -> List.mem_assoc x tenv) env' in
+      (* The back edge: the next pass's `requires` and `decreases` are checked without this pass's `old_x`. *)
+      let env'' = List.filter (fun (x, _) -> List.mem_assoc x tenv) (strip_own_old env') in
       consume_asn rules [] h' env ghostenv env'' pre true real_unit $. fun _ h' ghostenv'' env'' _ ->
       execute_branch begin fun () -> match (t_dec, dec) with
         (None, None) -> success()
@@ -2184,14 +2275,7 @@ module VerifyProgram(VerifyProgramArgs: VERIFY_PROGRAM_ARGS) = struct
       end;
       let bs' = List.map (fun x -> (x, get_unique_var_symb_ x (List.assoc x tenv) (List.mem x ghostenv))) xs in
       let env'' =
-        (flatmap
-          begin fun (x, t) ->
-            if List.mem x xs then
-                [("old_" ^ x, t)]
-            else
-                []
-          end
-          env'')
+        old_bindings_from env''
         @
         (List.map
           begin fun (x, t) ->

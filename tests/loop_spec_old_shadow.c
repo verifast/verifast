@@ -35,5 +35,6 @@ void ghost_named_old_after()
   {
     x = x + 1;
   }
-  //@ assert old_x == 0 &*& x == 1;
+  // After the loop, `old_x` is the ghost local's (5) again: the loop's `old_x` (0) is for its `ensures` only.
+  //@ assert old_x == 5 &*& x == 1;
 }

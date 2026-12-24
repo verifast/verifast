@@ -29,7 +29,7 @@ unsafe fn ghost_named_old()
     never(); //~should_fail
 }
 
-// After the loop, `old_x` is the loop's (0), not the ghost local's (1).
+// After the loop, `old_x` is the ghost local's (1) again: the loop's `old_x` (0) is for its `ens` only.
 unsafe fn ghost_named_old_after()
 //@ req thread_token(?t);
 //@ ens thread_token(t);
@@ -44,7 +44,7 @@ unsafe fn ghost_named_old_after()
         x = 2;
         break;
     }
-    //@ assert old_x == 0 &*& x == 2;
+    //@ assert old_x == 1 &*& x == 2;
 }
 
 // Nested requires/ensures loops that both assign `x`: on the second inner loop's exit, `old_x` is that loop's (1), not

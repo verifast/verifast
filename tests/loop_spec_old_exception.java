@@ -1,0 +1,96 @@
+// Java: an exception thrown out of a requires/ensures loop leaves it; the loop's `old_x` must not reach the `catch` or the
+// enclosing loop. Before, the inner loop's `old_x` hid the outer loop's at its back edge: the false outer `ensures x == old_x`
+// was proved and never() looked unreachable (master too).
+
+class MyEx extends Exception {
+  MyEx()
+  //@ requires true;
+  //@ ensures true;
+  { super(); }
+}
+
+class Test {
+  static void never()
+  //@ requires false;
+  //@ ensures true;
+  {}
+
+  static void foo()
+  //@ requires true;
+  //@ ensures true;
+  {
+    int x = 0;
+    int o = 0;
+    while (o < 1)
+    //@ requires true;
+    //@ ensures x == old_x; //~ should_fail
+    {
+      try {
+        while (true)
+        //@ requires true;
+        //@ ensures true;
+        {
+          if (x > 0) throw new MyEx();
+          x = x + 1;
+        }
+      } catch (MyEx e) {
+      }
+      o = o + 1;
+    }
+    if (x != 0) never();
+  }
+
+  // A REAL local named old_x, and a requires/ensures loop that assigns x: inside the body old_x is a ghost name (the
+  // loop's own), so ghost code could assign the real variable, and after the loop it kept the ghost value (VeriFast
+  // proved result == 42; run, this returns 0). Such a loop is refused.
+  static int real_old()
+  //@ requires true;
+  //@ ensures result == 42;
+  {
+    int old_x = 0;
+    int x = 0;
+    while (x < 1) //~ should_fail
+    //@ requires x <= 1 &*& (x == 0 || old_x == 42);
+    //@ ensures x == 1;
+    {
+      x = x + 1;
+      //@ old_x = 42;
+    }
+    return old_x;
+  }
+
+  // A real local old_y is fine when the loop does not assign y.
+  static int real_old_other_name()
+  //@ requires true;
+  //@ ensures result == 0;
+  {
+    int old_y = 0;
+    int x = 0;
+    while (x < 1)
+    //@ requires x <= 1;
+    //@ ensures x == 1;
+    {
+      x = x + 1;
+    }
+    return old_y;
+  }
+
+  // y is assigned in the loop but has no value at its entry, and an enclosing ghost local is named old_y. The loop's own old_y hides the ghost local everywhere. Before, the false ensures verified and
+  // unbound_y_outer_old_y(2) returns 2, not 99.
+  static int unbound_y_outer_old_y(int n)
+  //@ requires 1 <= n &*& n <= 1000;
+  //@ ensures result == 99;
+  {
+    //@ int old_y = 7;
+    int x = 0;
+    int y;
+    while (x < n)
+    //@ requires 0 <= x &*& x <= n;
+    //@ ensures (old_y != 7 || old_x >= n || x == 99) && (old_y == 7 || x == 99); //~ should_fail
+    {
+      y = 5;
+      x = x + 1;
+    }
+    return x;
+  }
+}
