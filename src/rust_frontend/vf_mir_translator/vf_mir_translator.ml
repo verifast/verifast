@@ -8033,6 +8033,15 @@ module Make (Args : VF_MIR_TRANSLATOR_ARGS) = struct
             let* loc = translate_span_data span_cpn in
             Ast.static_error loc "VeriFast knows the items of the standard library by their paths, which start with std:: or core::. This gives such a path to another item, or another path to the standard library's items." None
       in
+      (* SOUNDNESS: the exporter skips the fns with the name prefixes of the preprocessor's helpers, so they are not verified, and a
+         call of one would get the contract of whatever its path names. See VfMir.reservedNameFns. *)
+      let* () =
+        match VfMirRd.VfMir.reserved_name_fns_get_list vf_mir_cpn with
+        | [] -> Ok ()
+        | span_cpn :: _ ->
+            let* loc = translate_span_data span_cpn in
+            Ast.static_error loc "VeriFast reserves the names that start with VeriFast_ or VF_ for its own helper functions, and does not verify a function with such a name. Rename this function." None
+      in
       local_foreign_fn_paths := VfMirRd.VfMir.local_foreign_fns_get_list vf_mir_cpn;
       let* module_decls =
         ListAux.try_map translate_module

@@ -940,6 +940,9 @@ struct VfMir {
     stdLookalikes @10: List(SpanData);
     # The paths (as in FnDefTy.id) of the fns of this crate that are declared in an `extern` block. VeriFast has no contract for them.
     localForeignFns @11: List(Text);
+    # The fns of this crate, other than the helpers that the preprocessor added, whose names start with VeriFast_ or VF_ (the
+    # helpers' prefixes). The exporter skips them, so VeriFast does not verify them.
+    reservedNameFns @12: List(SpanData);
 }
 #Todo @Nima: For Clarity write a struct fields on top and then inner type definitions
 #Todo @Nima: Use a uniform naming. def_path for Rust style definition paths and Name for their corresponding translated names.

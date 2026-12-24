@@ -112,6 +112,8 @@ struct SourceFile {
     path: Box<std::path::Path>,
     directives: Vec<Box<preprocessor::GhostRange>>,
     ghost_ranges: Vec<Box<preprocessor::GhostRange>>,
+    /// The length of the helper fns (preprocessor::HELPER_FNS) that the preprocessor appended at the end of the file, or 0
+    helpers_len: u32,
 }
 
 struct SourceFiles {
@@ -134,12 +136,18 @@ impl SourceFiles {
         all_directives: &mut Vec<Box<preprocessor::GhostRange>>,
         all_ghost_ranges: &mut Vec<Box<preprocessor::GhostRange>>,
         sm: &rustc_span::source_map::SourceMap,
-    ) {
+    ) -> Vec<(rustc_span::BytePos, rustc_span::BytePos)> {
+        // The ranges of the helper fns that the preprocessor appended
+        let mut helper_ranges = Vec::new();
         let mut source_files = core::mem::replace(&mut self.source_files, Vec::new());
         for mut source_file in source_files.drain(..) {
             let filename = rustc_span::FileName::Real(sm.path_mapping().to_real_filename(sm.working_dir(), &*source_file.path));
             let rustc_source_file = sm.get_source_file(&filename).unwrap();
             let start_pos = rustc_source_file.start_pos;
+            if source_file.helpers_len > 0 {
+                let end_pos = rustc_source_file.end_position();
+                helper_ranges.push((end_pos - rustc_span::BytePos(source_file.helpers_len), end_pos));
+            }
             for mut directive in source_file.directives.drain(..) {
                 directive.set_span(start_pos);
                 all_directives.push(directive);
@@ -149,6 +157,7 @@ impl SourceFiles {
                 all_ghost_ranges.push(ghost_range);
             }
         }
+        helper_ranges
     }
 }
 
@@ -181,10 +190,17 @@ impl rustc_span::source_map::FileLoader for FileLoader {
             if self.read_only {
                 assert_eq!(preprocessed_contents, contents);
             }
+            let helpers_len =
+                if !self.read_only && preprocessed_contents.ends_with(preprocessor::HELPER_FNS) {
+                    preprocessor::HELPER_FNS.len() as u32
+                } else {
+                    0
+                };
             self.source_files.lock().unwrap().push(SourceFile {
                 path: path.into(),
                 directives,
                 ghost_ranges,
+                helpers_len,
             });
             Ok(preprocessed_contents)
         }
@@ -231,11 +247,21 @@ impl rustc_driver::Callbacks for CompilerCalls {
         /*** Collecting Annotations */
         // TODO: Get comments from preprocessor
 
+        let mut directives = Vec::new();
+        let mut ghost_ranges = Vec::new();
+        let helper_ranges = self.source_files.lock().unwrap().export_data(
+            &mut directives,
+            &mut ghost_ranges,
+            tcx.sess.source_map(),
+        );
+
         /*** Collecting MIR bodies */
         trace!("Collecting MIR bodies");
         // Collect definition ids of bodies.
         let mut visitor = HirVisitor {
             tcx,
+            helper_ranges,
+            reserved_name_fns: Vec::new(),
             structs: Vec::new(),
             ty_aliases: Vec::new(),
             trait_impls: Vec::new(),
@@ -271,13 +297,6 @@ impl rustc_driver::Callbacks for CompilerCalls {
         //     .collect();
 
         let mut vf_mir_capnp_builder = vf_mir_builder::VfMirCapnpBuilder::new(tcx);
-        let mut directives = Vec::new();
-        let mut ghost_ranges = Vec::new();
-        self.source_files.lock().unwrap().export_data(
-            &mut directives,
-            &mut ghost_ranges,
-            tcx.sess.source_map(),
-        );
 
         trace!("Ghost Ranges:\n{:#?}", ghost_ranges);
         for gr in &ghost_ranges {
@@ -288,6 +307,7 @@ impl rustc_driver::Callbacks for CompilerCalls {
         vf_mir_capnp_builder.set_structs(visitor.structs);
         vf_mir_capnp_builder.set_ty_aliases(visitor.ty_aliases);
         vf_mir_capnp_builder.set_trait_impls(visitor.trait_impls);
+        vf_mir_capnp_builder.set_reserved_name_fns(visitor.reserved_name_fns);
         vf_mir_capnp_builder.add_bodies(bodies);
         let msg_cpn = vf_mir_capnp_builder.build(compiler);
         capnp::serialize::write_message(&mut ::std::io::stdout(), msg_cpn.borrow_inner())
@@ -349,6 +369,10 @@ struct TraitImplInfo {
 /// Visitor that collects all body definition ids mentioned in the program.
 struct HirVisitor<'tcx> {
     tcx: TyCtxt<'tcx>,
+    /// The ranges of the helper fns that the preprocessor appended (preprocessor::HELPER_FNS)
+    helper_ranges: Vec<(rustc_span::BytePos, rustc_span::BytePos)>,
+    /// The other fns whose names start with a helper's prefix (see VfMir.reservedNameFns)
+    reserved_name_fns: Vec<Span>,
     structs: Vec<LocalDefId>,
     ty_aliases: Vec<LocalDefId>,
     trait_impls: Vec<TraitImplInfo>,
@@ -366,8 +390,16 @@ impl<'tcx> rustc_hir::intravisit::Visitor<'tcx> for HirVisitor<'tcx> {
     fn visit_item(&mut self, item: &'tcx rustc_hir::Item<'tcx>) {
         match &item.kind {
             rustc_hir::ItemKind::Fn{ident, sig, generics, body, has_body} => {
-                if ident.as_str().starts_with("VeriFast_") || ident.as_str().starts_with("VF_") {
-                    // Skip VeriFast helper functions
+                // SOUNDNESS: the helper fns that the preprocessor appended are not exported, so they are not verified, and the
+                // translator knows the calls of them by their names. Only those are skipped, by where they are. A fn of the
+                // program with a helper's name prefix, e.g. a fn `VF_m` in the body of a fn `T`, was skipped too, and a call of
+                // it got the contract of whatever its def path names (here the fn `VF_m` of a trait `T`). VeriFast refuses
+                // such a fn (VfMir.reservedNameFns).
+                if self.helper_ranges.iter().any(|(lo, hi)| *lo <= item.span.lo() && item.span.hi() <= *hi) {
+                    return;
+                }
+                if preprocessor::HELPER_NAME_PREFIXES.iter().any(|prefix| ident.as_str().starts_with(prefix)) {
+                    self.reserved_name_fns.push(ident.span);
                     return;
                 }
                 self.bodies.push((item.owner_id.def_id, sig.span))
@@ -676,6 +708,7 @@ use rustc_span::RemapPathScopeComponents;
         trait_impls: Vec<super::TraitImplInfo>,
         bodies: Vec<(mir::Body<'tcx>, Span)>,
         annots: LinkedList<Box<GhostRange>>,
+        reserved_name_fns: Vec<Span>,
     }
 
     impl<'tcx: 'a, 'a> VfMirCapnpBuilder<'tcx> {
@@ -688,6 +721,7 @@ use rustc_span::RemapPathScopeComponents;
                 trait_impls: Vec::new(),
                 bodies: Vec::new(),
                 annots: LinkedList::new(),
+                reserved_name_fns: Vec::new(),
             }
         }
 
@@ -719,6 +753,10 @@ use rustc_span::RemapPathScopeComponents;
             self.bodies = bodies;
         }
 
+        pub(super) fn set_reserved_name_fns(&mut self, reserved_name_fns: Vec<Span>) {
+            self.reserved_name_fns = reserved_name_fns;
+        }
+
         pub fn build(
             mut self,
             compiler: &Compiler,
@@ -729,6 +767,9 @@ use rustc_span::RemapPathScopeComponents;
             vf_mir_cpn.set_pointer_width(compiler.sess.target.pointer_width.try_into().unwrap());
             let tcx = self.tcx;
             vf_mir_cpn.fill_std_lookalikes(&Self::std_lookalikes(tcx), |span_cpn, span| {
+                Self::encode_span_data(tcx, &span.data(), span_cpn);
+            });
+            vf_mir_cpn.fill_reserved_name_fns(&self.reserved_name_fns, |span_cpn, span| {
                 Self::encode_span_data(tcx, &span.data(), span_cpn);
             });
             // SOUNDNESS: see VfMir.localForeignFns, and `local_foreign_fn_paths` in the translator. The paths are as

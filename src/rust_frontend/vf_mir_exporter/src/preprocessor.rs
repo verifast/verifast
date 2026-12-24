@@ -148,6 +148,11 @@ const VF_SYNTHETIC_FIRST_TOKENS: &str = "#[allow(warnings)]";
 const VF_SYNTHETIC_FIRST_TOKENS_LEN: u32 = VF_SYNTHETIC_FIRST_TOKENS.len() as u32;
 const VF_GHOST_CMD_TAG: &str = "crate::VeriFast_ghost_command();";
 const VF_GHOST_CMD_TAG_LEN: u32 = VF_GHOST_CMD_TAG.len() as u32;
+/// The helper fns that the preprocessor appends to each file it preprocesses (unless read-only). VeriFast does not verify them, and
+/// the translator knows the calls of them by their names. See `HirVisitor::visit_item`.
+pub const HELPER_FNS: &str = "\n\nconst fn VeriFast_ghost_command() {}\nfn VeriFast_alloc<T>() -> *mut T { VeriFast_alloc() }\nfn VF_free<T>(_ptr: *mut T) {}\n";
+/// The prefixes of the names of the helper fns. VeriFast refuses other fns with such names.
+pub const HELPER_NAME_PREFIXES: [&str; 2] = ["VeriFast_", "VF_"];
 
 pub fn preprocess(
     input: &str,
@@ -204,7 +209,7 @@ pub fn preprocess(
                     );
                 }
                 if !read_only {
-                    output.push_str("\n\nconst fn VeriFast_ghost_command() {}\nfn VeriFast_alloc<T>() -> *mut T { VeriFast_alloc() }\nfn VF_free<T>(_ptr: *mut T) {}\n");
+                    output.push_str(HELPER_FNS);
                 }
                 return output;
             }

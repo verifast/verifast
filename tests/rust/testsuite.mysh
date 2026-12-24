@@ -69,6 +69,9 @@ verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/enum_core.rs
 verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code std_lookalike/extern_self.rs
 verifast -ignore_unwind_paths -allow_dead_code std_lookalike/ok.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/nested_fn.rs
+verifast -skip_specless_fns -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/nested_fn.rs
+verifast -ignore_unwind_paths -allow_should_fail -allow_dead_code helper_names/module_fn.rs
 cd purely_unsafe
   verifast enum_discr.rs
   verifast -ignore_unwind_paths leftpad.rs
